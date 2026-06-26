@@ -22,6 +22,14 @@
         <springdoc.version>2.6.0</springdoc.version>
         <bucket4j.version>8.10.1</bucket4j.version>
         <testcontainers-redis.version>2.2.2</testcontainers-redis.version>
+        <!--
+            docker-java (bundled with Testcontainers) defaults to Docker API
+            v1.32, which newer daemons reject (Docker 25+ enforces a minimum API
+            version). Pin a version within the supported range so Testcontainers
+            can talk to the daemon. Override with -Ddocker.api.version=... if your
+            daemon advertises a different range.
+        -->
+        <docker.api.version>1.43</docker.api.version>
     </properties>
 
     <dependencies>
@@ -118,6 +126,16 @@
             <plugin>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <!-- Hand the Docker API version to docker-java in the forked test JVM. -->
+                    <systemPropertyVariables>
+                        <api.version>${docker.api.version}</api.version>
+                    </systemPropertyVariables>
+                </configuration>
             </plugin>
         </plugins>
     </build>
