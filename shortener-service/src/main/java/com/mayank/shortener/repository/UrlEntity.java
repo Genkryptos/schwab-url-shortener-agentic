@@ -1,32 +1,31 @@
 package com.mayank.shortener.repository;
 
 import com.mayank.shortener.domain.Url;
+import com.mayank.shortener.domain.UrlHashes;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
-import jakarta.persistence.SequenceGenerator;
 import jakarta.persistence.Table;
 
 import java.time.Instant;
 
 /**
- * JPA persistence mapping for the {@link Url} aggregate.
+ * JPA persistence mapping for the {@link Url} aggregate and the schema mirror
+ * Hibernate validates against the Flyway migrations at startup. Lives in the
+ * repository layer so the {@link Url} domain type can stay free of JPA.
  *
- * <p>This is the schema mirror that Hibernate validates against
- * {@code V1__init.sql} at startup. It deliberately lives in the repository
- * layer so the {@link Url} domain type can stay free of JPA. Conversion happens
- * via {@link #fromDomain(Url)} and {@link #toDomain()} — plumbing only, no
- * business rules.
+ * <p>Conversion ({@link #fromDomain}/{@link #toDomain}) and the create factories
+ * are plumbing only — no business rules. {@code urlHash} and {@code customAlias}
+ * are persistence concerns (idempotency key + namespace flag) and so live here
+ * rather than on the domain aggregate.
  */
 @Entity
 @Table(name = "url")
 public class UrlEntity {
 
+    // Id is application-assigned from url_seq before persist, so the short code
+    // (Base62 of the id) can be set on the row before it is inserted.
     @Id
-    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "url_id_generator")
-    @SequenceGenerator(name = "url_id_generator", sequenceName = "url_seq", allocationSize = 50)
     @Column(name = "id", nullable = false, updatable = false)
     private Long id;
 
@@ -35,6 +34,12 @@ public class UrlEntity {
 
     @Column(name = "short_code", nullable = false, length = 16)
     private String shortCode;
+
+    @Column(name = "url_hash", nullable = false, length = 64)
+    private String urlHash;
+
+    @Column(name = "custom_alias", nullable = false)
+    private boolean customAlias;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -55,6 +60,8 @@ public class UrlEntity {
     private UrlEntity(Long id,
                       String originalUrl,
                       String shortCode,
+                      String urlHash,
+                      boolean customAlias,
                       Instant createdAt,
                       Instant expiresAt,
                       boolean active,
@@ -62,10 +69,28 @@ public class UrlEntity {
         this.id = id;
         this.originalUrl = originalUrl;
         this.shortCode = shortCode;
+        this.urlHash = urlHash;
+        this.customAlias = customAlias;
         this.createdAt = createdAt;
         this.expiresAt = expiresAt;
         this.active = active;
         this.clickCount = clickCount;
+    }
+
+    /**
+     * New row whose code will be generated from the DB id after persist (alias =
+     * false). A null {@code expiresAt} makes it a <em>canonical</em> row eligible
+     * for idempotent dedup; a non-null one is a normal, non-deduped row.
+     */
+    public static UrlEntity forGeneratedCode(String normalizedUrl, String urlHash,
+                                             Instant createdAt, Instant expiresAt) {
+        return new UrlEntity(null, normalizedUrl, null, urlHash, false, createdAt, expiresAt, true, 0L);
+    }
+
+    /** New row using a caller-supplied alias as the short code. */
+    public static UrlEntity forAlias(String normalizedUrl, String urlHash, String alias,
+                                     Instant createdAt, Instant expiresAt) {
+        return new UrlEntity(null, normalizedUrl, alias, urlHash, true, createdAt, expiresAt, true, 0L);
     }
 
     public static UrlEntity fromDomain(Url url) {
@@ -73,6 +98,8 @@ public class UrlEntity {
                 url.id().orElse(null),
                 url.originalUrl(),
                 url.shortCode(),
+                UrlHashes.sha256Hex(url.originalUrl()),
+                false,
                 url.createdAt(),
                 url.expiresAt().orElse(null),
                 url.active(),
@@ -81,6 +108,16 @@ public class UrlEntity {
 
     public Url toDomain() {
         return Url.reconstitute(id, originalUrl, shortCode, createdAt, expiresAt, active, clickCount);
+    }
+
+    /** Assign the application-allocated id before persist. */
+    public void assignId(Long id) {
+        this.id = id;
+    }
+
+    /** Assign the generated short code (Base62 of the id) before persist. */
+    public void assignShortCode(String code) {
+        this.shortCode = code;
     }
 
     public Long getId() {
@@ -93,6 +130,14 @@ public class UrlEntity {
 
     public String getShortCode() {
         return shortCode;
+    }
+
+    public String getUrlHash() {
+        return urlHash;
+    }
+
+    public boolean isCustomAlias() {
+        return customAlias;
     }
 
     public Instant getCreatedAt() {

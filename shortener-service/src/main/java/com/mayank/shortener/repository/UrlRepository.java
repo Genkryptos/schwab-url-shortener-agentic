@@ -27,4 +27,12 @@ public interface UrlRepository extends JpaRepository<UrlEntity, Long> {
      */
     @Query("select u from UrlEntity u where u.shortCode = :shortCode and u.active = true")
     Optional<UrlEntity> findActiveByShortCode(@Param("shortCode") String shortCode);
+
+    /**
+     * The canonical (idempotent) row for a normalized URL: generated code, no
+     * expiry. Predicate mirrors the {@code ux_url_canonical} partial unique index.
+     */
+    @Query("select u from UrlEntity u "
+            + "where u.urlHash = :urlHash and u.customAlias = false and u.expiresAt is null")
+    Optional<UrlEntity> findCanonicalByUrlHash(@Param("urlHash") String urlHash);
 }

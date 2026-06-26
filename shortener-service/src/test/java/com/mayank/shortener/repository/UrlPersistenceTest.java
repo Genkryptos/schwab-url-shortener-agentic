@@ -38,6 +38,9 @@ class UrlPersistenceTest {
     @Autowired
     private UrlRepository repository;
 
+    @Autowired
+    private UrlWriter writer; // ids are allocated here (app-assigned), so insert via the real path
+
     @AfterEach
     void cleanUp() {
         repository.deleteAll();
@@ -49,7 +52,7 @@ class UrlPersistenceTest {
         Instant expiresAt = createdAt.plus(7, ChronoUnit.DAYS);
         Url url = Url.newUrl("https://example.com/a/very/long/path?with=query", "abc123", createdAt, expiresAt);
 
-        UrlEntity saved = repository.saveAndFlush(UrlEntity.fromDomain(url));
+        UrlEntity saved = writer.insert(UrlEntity.fromDomain(url));
         assertThat(saved.getId()).isNotNull();
 
         Url readBack = repository.findById(saved.getId()).orElseThrow().toDomain();
@@ -67,7 +70,7 @@ class UrlPersistenceTest {
         Instant createdAt = Instant.now().truncatedTo(ChronoUnit.MICROS);
         Url url = Url.newUrl("https://example.com/no-expiry", "noexp1", createdAt, null);
 
-        UrlEntity saved = repository.saveAndFlush(UrlEntity.fromDomain(url));
+        UrlEntity saved = writer.insert(UrlEntity.fromDomain(url));
 
         Url readBack = repository.findById(saved.getId()).orElseThrow().toDomain();
         assertThat(readBack.expiresAt()).isEmpty();
@@ -77,23 +80,23 @@ class UrlPersistenceTest {
     void findActiveByShortCodeIgnoresInactiveRows() {
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
         Url inactive = Url.reconstitute(null, "https://example.com/gone", "gone01", now, null, false, 0L);
-        repository.saveAndFlush(UrlEntity.fromDomain(inactive));
+        writer.insert(UrlEntity.fromDomain(inactive));
 
         assertThat(repository.findByShortCode("gone01")).isPresent();
         assertThat(repository.findActiveByShortCode("gone01")).isEmpty();
 
         Url active = Url.newUrl("https://example.com/live", "live01", now, null);
-        repository.saveAndFlush(UrlEntity.fromDomain(active));
+        writer.insert(UrlEntity.fromDomain(active));
         assertThat(repository.findActiveByShortCode("live01")).isPresent();
     }
 
     @Test
     void enforcesShortCodeUniquenessAtTheDatabase() {
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-        repository.saveAndFlush(UrlEntity.fromDomain(Url.newUrl("https://first.example", "dupkey", now, null)));
+        writer.insert(UrlEntity.fromDomain(Url.newUrl("https://first.example", "dupkey", now, null)));
 
         assertThatThrownBy(() ->
-                repository.saveAndFlush(UrlEntity.fromDomain(Url.newUrl("https://second.example", "dupkey", now, null))))
+                writer.insert(UrlEntity.fromDomain(Url.newUrl("https://second.example", "dupkey", now, null))))
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
 }
