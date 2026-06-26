@@ -1,0 +1,3 @@
+-- Baseline migration.
+-- Intentionally empty: schema objects are introduced in later phases (P1.x).
+-- Present so Flyway initializes the schema-history table on first startup.
