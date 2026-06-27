@@ -75,6 +75,22 @@ Each run writes its deliverables to **`orchestrator-service/docs/scenarios/<name
   rollback, policy result).
 - `metrics.txt` — the reliability summary (success rate, retries, rollbacks, MTTR, latency).
 
+### Run it via Docker (one-shot, alongside the stack)
+
+The orchestrator is a CLI, so it runs as a **profiled one-shot** service — `docker compose up` does
+**not** start it. Bring up the stack, then run a scenario in a container that shares the same Redis:
+
+```bash
+cp orchestrator-service/.env.example orchestrator-service/.env   # set LLM_PROVIDER + the key
+docker compose up -d redis                                       # (or the full stack)
+docker compose --profile orchestrator run --rm orchestrator greenfield
+```
+
+`run` is interactive, so the release-readiness `[y/N]` approval prompt works; keys come from
+`orchestrator-service/.env` (`env_file`); outputs are bind-mounted back to
+`orchestrator-service/docs/scenarios/`. Prefer the host path? `cd orchestrator-service && ./run greenfield`
+does the same without Docker (needs JDK 21).
+
 Build/test the engine with `mvn -f orchestrator-service/pom.xml verify` (JDK 21; Docker for the Redis IT).
 Architecture and the **requirement-4 capability → code mapping table** are in
 [docs/architecture.md](docs/architecture.md) Part 2; rationale and limitations in

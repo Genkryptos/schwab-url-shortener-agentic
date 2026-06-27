@@ -50,5 +50,24 @@ services:
       retries: 12
       start_period: 40s
 
+  # One-shot governed SDLC CLI. Not started by `docker compose up` (it is behind a profile).
+  # Run a scenario:  docker compose --profile orchestrator run --rm orchestrator greenfield
+  orchestrator:
+    profiles: ["orchestrator"]
+    build:
+      context: ./orchestrator-service
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      REDIS_HOST: redis          # reach the redis service inside the compose network
+      REDIS_PORT: 6379
+    env_file:
+      - path: ./orchestrator-service/.env   # LLM_PROVIDER + <PROVIDER>_API_KEY (copy .env.example)
+        required: false                      # absent .env must not break `docker compose up`
+    volumes:
+      # persist generated artifacts / audit trace / metrics back onto the host
+      - ./orchestrator-service/docs/scenarios:/app/docs/scenarios
+
 volumes:
   postgres-data:

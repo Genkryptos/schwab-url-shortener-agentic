@@ -223,6 +223,17 @@ Without the `run-sdlc` argument the app starts, initializes the engine, and exit
 (useful for a smoke check). Redis connection defaults to `localhost:6379`
 (`REDIS_HOST` / `REDIS_PORT` to override).
 
+**Via Docker** (one-shot, shares the stack's Redis — from the repo root):
+
+```bash
+cp orchestrator-service/.env.example orchestrator-service/.env   # LLM_PROVIDER + the key
+docker compose up -d redis
+docker compose --profile orchestrator run --rm orchestrator greenfield
+```
+
+It is a profiled service, so plain `docker compose up` never starts it; `run` keeps the approval
+prompt interactive and bind-mounts outputs to `docs/scenarios/`.
+
 ## Testing
 
 Unit tests use fake stages, fake `LlmClient`, injected `Sleeper`/`ApprovalProvider` — deterministic,
