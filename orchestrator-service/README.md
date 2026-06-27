@@ -133,16 +133,23 @@ cp -n .env.example .env     # then edit .env: set LLM_PROVIDER + the matching <P
 natively, so this is the bridge. Keys live in env vars only (never in `application.yml`, which is
 committed). You can skip `.env` and just `export <PROVIDER>_API_KEY=...` in your shell instead.
 
-All three share `requirements → design → implementation → (testing ∥ documentation) →
-release-readiness`, but carry scenario-specific acceptance criteria enforced by stage validators
-(exit-gate via retry), not just prose:
+### How the three differ
 
-- **greenfield** — requirements/design/implementation must reference the create + redirect core.
-- **brownfield** — the **design** artifact must reason about the existing codebase (impacted
-  modules, data flows, cache invalidation points) *before* implementation runs, or the stage fails.
-- **ambiguous** — the **requirements** artifact must surface the ambiguities (definition of a click,
-  bot handling, real-time vs batch, referrer granularity) and a normalized spec with explicit
-  assumptions *before* any downstream stage proceeds.
+All three run the **same DAG** — `requirements → design → implementation → (testing ∥ documentation)
+→ release-readiness` — and the same governance (gates, retries, approval, audit). What differs is
+**which stage carries a scenario-specific acceptance gate, and what it enforces** (validated via the
+exit-gate/retry path, not just prose):
+
+| Scenario | Requirement driven | Gated stage | What the validator enforces (the diff) |
+| -------- | ------------------ | ----------- | -------------------------------------- |
+| **greenfield** | build the create + redirect core (well-defined) | baseline | requirements/design/implementation reference shorten + redirect + the HTTP endpoints |
+| **brownfield** | add the Redis cache (enhancement) | **design** | **codebase reasoning** — impacted modules + data flows + cache invalidation points, *before* implementation runs |
+| **ambiguous** | "add analytics" (under-specified) | **requirements** | **ambiguity resolution** — surface click definition, bot handling, real-time vs batch, referrer granularity + a normalized spec with explicit assumptions, *before* anything downstream |
+
+So greenfield is the baseline happy path; brownfield adds a gate on **design** (you can't implement
+against an existing system without reasoning about it); ambiguous adds a gate on **requirements**
+(you can't proceed on a vague ask without normalizing it). If a stage's artifact misses its criteria
+you'll see `STAGE_RETRYING` in the audit trace, and on repeated failure `FALLBACK_ATTEMPTED`.
 
 Each run writes `artifacts/<key>.md` per produced output, `audit-trace.txt` (the reconstructable
 event log), and `metrics.txt` (the reliability summary) — all derived from the one run, so they
