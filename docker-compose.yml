@@ -6,7 +6,10 @@ services:
       POSTGRES_USER: shortener
       POSTGRES_PASSWORD: shortener
     ports:
-      - "5432:5432"
+      # Host-side port is overridable to avoid clashing with a local Postgres:
+      #   POSTGRES_HOST_PORT=5433 docker compose up -d
+      # (The service still reaches the DB internally on postgres:5432, unaffected.)
+      - "${POSTGRES_HOST_PORT:-5432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:

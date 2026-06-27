@@ -7,6 +7,9 @@
 target/
 build/
 
+# Generated scenario outputs (reproducible run artifacts; force-add a curated sample if wanted)
+orchestrator-service/docs/scenarios/
+
 # Logs
 *.log
 
