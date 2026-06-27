@@ -8,7 +8,7 @@ A URL shortener built under a governed, agentic SDLC.
 | ------ | ------- |
 | `shortener-service` | The product: a Spring Boot 3 / Java 21 URL shortener (web · service · domain · repository · config). |
 | `orchestrator-service` | The governed agentic SDLC engine (CLI) that plans and drives delivery. _(planned)_ |
-| `docs/` | Architecture, scenarios, and summaries. _(planned)_ |
+| `docs/` | Design docs. Start with [docs/architecture.md](docs/architecture.md). Scenarios and summaries _(planned)_. |
 
 ## Tech stack (shortener-service)
 
