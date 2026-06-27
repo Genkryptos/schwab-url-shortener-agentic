@@ -59,6 +59,11 @@ shortener:
     # Bounded in-app click queue. When full, new click events are dropped (reject
     # policy) — the redirect is never blocked. In-flight events are lost on crash.
     queue-capacity: ${SHORTENER_ANALYTICS_QUEUE_CAPACITY:10000}
+  rate-limit:
+    # Per-client (IP) limit on POST /shorten. Over the limit → 429 + Retry-After.
+    enabled: ${SHORTENER_RATE_LIMIT_ENABLED:true}
+    capacity: ${SHORTENER_RATE_LIMIT_CAPACITY:20}
+    period: ${SHORTENER_RATE_LIMIT_PERIOD:1m}
 
 springdoc:
   swagger-ui:

@@ -12,11 +12,13 @@ import java.time.Duration;
  *                     (e.g. {@code https://sho.rt}); the code is appended as {@code /code}.
  * @param cache        redirect-cache settings (see {@link Cache})
  * @param analytics    click-analytics settings (see {@link Analytics})
+ * @param rateLimit    rate-limit settings for POST /shorten (see {@link RateLimit})
  */
 @ConfigurationProperties(prefix = "shortener")
 public record ShortenerProperties(String baseUrl,
                                   @DefaultValue Cache cache,
-                                  @DefaultValue Analytics analytics) {
+                                  @DefaultValue Analytics analytics,
+                                  @DefaultValue RateLimit rateLimit) {
 
     public ShortenerProperties {
         if (baseUrl == null || baseUrl.isBlank()) {
@@ -48,5 +50,17 @@ public record ShortenerProperties(String baseUrl,
      *                      incoming events are dropped (reject policy)
      */
     public record Analytics(@DefaultValue("10000") int queueCapacity) {
+    }
+
+    /**
+     * Per-client rate-limit settings for {@code POST /shorten}.
+     *
+     * @param enabled  whether limiting is active
+     * @param capacity max requests allowed per {@code period} per client
+     * @param period   the refill window (e.g. {@code 1m})
+     */
+    public record RateLimit(@DefaultValue("true") boolean enabled,
+                            @DefaultValue("20") int capacity,
+                            @DefaultValue("1m") Duration period) {
     }
 }

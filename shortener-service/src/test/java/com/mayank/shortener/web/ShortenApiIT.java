@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -34,9 +35,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * Integration tests for the HTTP API against a real PostgreSQL. Exercises the
  * full web → service → repository → DB path.
  */
-@SpringBootTest(properties = "spring.autoconfigure.exclude="
-        + "org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration,"
-        + "org.springframework.boot.autoconfigure.data.redis.RedisReactiveAutoConfiguration")
+@SpringBootTest(properties = {
+        "spring.autoconfigure.exclude="
+                + "org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration,"
+                + "org.springframework.boot.autoconfigure.data.redis.RedisReactiveAutoConfiguration",
+        // These tests issue many POSTs and aren't about rate limiting; disable it
+        // so the shared per-IP bucket doesn't bleed across cases (covered in RateLimitIT).
+        "shortener.rate-limit.enabled=false"})
 @AutoConfigureMockMvc
 @Testcontainers
 class ShortenApiIT {
@@ -126,6 +131,25 @@ class ShortenApiIT {
     @Test
     void unknownCode_returns404() throws Exception {
         mockMvc.perform(get("/doesnotexist"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.errorCode").value("NOT_FOUND"));
+    }
+
+    @Test
+    void softDelete_stopsRedirecting_withGone() throws Exception {
+        String code = createAndReadCode("{\"url\":\"https://example.com/delete-me\"}", status().isCreated());
+        mockMvc.perform(get("/" + code)).andExpect(status().isFound());
+
+        mockMvc.perform(delete("/api/v1/urls/" + code)).andExpect(status().isNoContent());
+
+        mockMvc.perform(get("/" + code))
+                .andExpect(status().isGone())
+                .andExpect(jsonPath("$.errorCode").value("GONE"));
+    }
+
+    @Test
+    void deleteUnknownCode_returns404() throws Exception {
+        mockMvc.perform(delete("/api/v1/urls/missing7"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.errorCode").value("NOT_FOUND"));
     }

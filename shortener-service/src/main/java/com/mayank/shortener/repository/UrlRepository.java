@@ -37,8 +37,13 @@ public interface UrlRepository extends JpaRepository<UrlEntity, Long> {
             + "where u.urlHash = :urlHash and u.customAlias = false and u.expiresAt is null")
     Optional<UrlEntity> findCanonicalByUrlHash(@Param("urlHash") String urlHash);
 
-    /** Delete the row for a short code, if any. @return number of rows removed. */
-    long deleteByShortCode(String shortCode);
+    /**
+     * Soft-delete: deactivate the row for a code. @return rows affected (0 if the
+     * code does not exist).
+     */
+    @Modifying
+    @Query("update UrlEntity u set u.active = false where u.shortCode = :code")
+    int deactivateByShortCode(@Param("code") String code);
 
     /**
      * Atomically bump the click counter for a code. @return rows affected (0 if

@@ -10,7 +10,6 @@ import com.mayank.shortener.domain.ShortCodeNotFoundException;
 import com.mayank.shortener.domain.Url;
 import com.mayank.shortener.domain.UrlHashes;
 import com.mayank.shortener.domain.UrlValidator;
-import com.mayank.shortener.repository.ClickEventRepository;
 import com.mayank.shortener.repository.UrlEntity;
 import com.mayank.shortener.repository.UrlRepository;
 import com.mayank.shortener.repository.UrlWriter;
@@ -63,7 +62,6 @@ import java.util.Optional;
 public class ShortenService {
 
     private final UrlRepository repository;
-    private final ClickEventRepository clickEventRepository;
     private final UrlWriter writer;
     private final UrlValidator urlValidator;
     private final RedirectCache redirectCache;
@@ -71,14 +69,12 @@ public class ShortenService {
     private final Clock clock;
 
     public ShortenService(UrlRepository repository,
-                          ClickEventRepository clickEventRepository,
                           UrlWriter writer,
                           UrlValidator urlValidator,
                           RedirectCache redirectCache,
                           ShortenerProperties properties,
                           Clock clock) {
         this.repository = repository;
-        this.clickEventRepository = clickEventRepository;
         this.writer = writer;
         this.urlValidator = urlValidator;
         this.redirectCache = redirectCache;
@@ -126,15 +122,20 @@ public class ShortenService {
     }
 
     /**
-     * Delete the URL for a short code and evict it from the cache. Eviction is
-     * best-effort: if Redis is unavailable the stale mapping persists at most until
-     * its (expiry-bounded) TTL — we favor availability over immediate global
-     * eviction, consistent with never failing a request on a cache outage.
+     * Soft-delete a short code: mark it inactive and evict it from the cache. The
+     * row and its click history are retained; the code thereafter resolves to 410
+     * Gone. Unknown code → 404.
+     *
+     * <p>Eviction is best-effort: if Redis is unavailable the stale mapping
+     * persists at most until its (expiry-bounded) TTL — we favor availability over
+     * immediate global eviction, consistent with never failing on a cache outage.
      */
     @Transactional
-    public void delete(String code) {
-        clickEventRepository.deleteByShortCode(code); // no FK cascade — clean up explicitly
-        repository.deleteByShortCode(code);
+    public void softDelete(String code) {
+        int updated = repository.deactivateByShortCode(code);
+        if (updated == 0) {
+            throw new ShortCodeNotFoundException(code);
+        }
         redirectCache.evict(code);
     }
 

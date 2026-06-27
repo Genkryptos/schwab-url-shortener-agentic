@@ -6,9 +6,11 @@ import com.mayank.shortener.domain.InvalidUrlException;
 import com.mayank.shortener.domain.ShortCodeGoneException;
 import com.mayank.shortener.domain.ShortCodeNotFoundException;
 import com.mayank.shortener.domain.UnsafeUrlException;
+import com.mayank.shortener.ratelimit.RateLimitExceededException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -75,6 +77,17 @@ public class GlobalExceptionHandler {
                 .map(error -> error.getField() + ": " + error.getDefaultMessage())
                 .orElse("Request validation failed");
         return build(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", message, request);
+    }
+
+    @ExceptionHandler(RateLimitExceededException.class)
+    public ResponseEntity<ErrorResponse> handleRateLimited(RateLimitExceededException ex,
+                                                           HttpServletRequest request) {
+        ErrorResponse body = new ErrorResponse(
+                Instant.now(clock), HttpStatus.TOO_MANY_REQUESTS.value(),
+                "RATE_LIMITED", "Too many requests", request.getRequestURI());
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+                .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.retryAfterSeconds()))
+                .body(body);
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)

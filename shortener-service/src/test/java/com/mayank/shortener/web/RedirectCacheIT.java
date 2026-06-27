@@ -4,7 +4,6 @@ import com.mayank.shortener.domain.UrlHashes;
 import com.mayank.shortener.repository.UrlEntity;
 import com.mayank.shortener.repository.UrlRepository;
 import com.mayank.shortener.repository.UrlWriter;
-import com.mayank.shortener.service.ShortenService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -26,6 +25,7 @@ import java.time.temporal.ChronoUnit;
 
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -58,9 +58,6 @@ class RedirectCacheIT {
     @Autowired
     private UrlWriter writer;
 
-    @Autowired
-    private ShortenService shortenService;
-
     @SpyBean
     private UrlRepository repository;
 
@@ -80,15 +77,16 @@ class RedirectCacheIT {
     }
 
     @Test
-    void deleteEvictsCache_soCodeStopsResolving() throws Exception {
+    void softDeleteViaEndpointEvictsCache_soCodeStopsRedirecting() throws Exception {
         String code = insert("https://example.com/to-delete");
 
         mockMvc.perform(get("/" + code)).andExpect(status().isFound()); // populate cache
 
-        shortenService.delete(code); // deletes row AND evicts cache
+        mockMvc.perform(delete("/api/v1/urls/" + code)).andExpect(status().isNoContent());
 
-        // If eviction failed, the cached entry would still 302; it must now 404.
-        mockMvc.perform(get("/" + code)).andExpect(status().isNotFound());
+        // If eviction failed, the cached entry would still 302; it must now be Gone
+        // (the cache was evicted and the DB row is inactive).
+        mockMvc.perform(get("/" + code)).andExpect(status().isGone());
     }
 
     private String insert(String url) {

@@ -24,7 +24,4 @@ public interface ClickEventRepository extends JpaRepository<ClickEventEntity, Lo
             + "where c.shortCode = :code and c.referrer is not null "
             + "group by c.referrer order by count(c) desc")
     List<ReferrerCountProjection> findTopReferrers(@Param("code") String code, Pageable pageable);
-
-    /** Remove all events for a code (delete use case; no FK cascade — see V3). */
-    long deleteByShortCode(String shortCode);
 }
