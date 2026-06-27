@@ -160,6 +160,62 @@ curl -s localhost:8080/actuator/prometheus | grep shortener_
 
 ---
 
+## Smoke test (manual end-to-end check)
+
+A quick way to verify a running stack covers every critical path. Set the base URL to your host
+port (default `8080`; use your `SHORTENER_HOST_PORT` if you overrode it, e.g. `8081`):
+
+```bash
+BASE=http://localhost:8080
+
+curl -s $BASE/actuator/health | python3 -m json.tool          # status UP (db + redis)
+
+# create → 201, then capture the code
+CODE=$(curl -s -X POST $BASE/api/v1/shorten -H 'Content-Type: application/json' \
+  -d '{"url":"https://example.com/manual-test"}' | python3 -c "import sys,json;print(json.load(sys.stdin)['shortCode'])")
+
+curl -s -o /dev/null -w "idempotent=%{http_code}\n" -X POST $BASE/api/v1/shorten \
+  -H 'Content-Type: application/json' -d '{"url":"https://example.com/manual-test"}'   # 200 (same URL)
+curl -si $BASE/$CODE | grep -iE "^HTTP|^location"                                       # 302 + Location
+curl -s $BASE/api/v1/urls/$CODE/stats | python3 -m json.tool                            # clickCount > 0
+
+# error contract
+curl -s -X POST $BASE/api/v1/shorten -H 'Content-Type: application/json' -d '{"url":"not-a-url"}'                       # 400 INVALID_URL
+curl -s -X POST $BASE/api/v1/shorten -H 'Content-Type: application/json' -d '{"url":"http://169.254.169.254/"}'         # 400 UNSAFE_URL
+curl -s -X POST $BASE/api/v1/shorten -H 'Content-Type: application/json' -d '{"url":"https://x.com","alias":"mylink123"}'  # 201, repeat → 409 ALIAS_ALREADY_EXISTS
+
+# soft-delete then gone
+curl -s -o /dev/null -w "delete=%{http_code}\n" -X DELETE $BASE/api/v1/urls/$CODE       # 204
+curl -s -o /dev/null -w "after=%{http_code}\n" $BASE/$CODE                              # 410
+curl -s -o /dev/null -w "unknown=%{http_code}\n" $BASE/zzzzzz                           # 404
+
+# rate limit (default 20/min/IP) → first 20 pass, rest 429
+for i in $(seq 1 25); do
+  curl -s -o /dev/null -w "%{http_code} " -X POST $BASE/api/v1/shorten \
+    -H 'Content-Type: application/json' -d "{\"url\":\"https://example.com/rl-$i\"}"
+done; echo
+```
+
+Expected results:
+
+| Check | Expected |
+| ----- | -------- |
+| health | `UP` (db + redis `UP`) |
+| create | `201`; idempotent re-create → `200` |
+| redirect | `302` + `Location:` original URL |
+| stats | `clickCount` reflects redirects, off the hot path |
+| invalid URL / SSRF | `400` `INVALID_URL` / `400` `UNSAFE_URL` |
+| duplicate alias | `409` `ALIAS_ALREADY_EXISTS` |
+| soft-delete → resolve | `204`, then `410 Gone` |
+| unknown code | `404` |
+| rate limit | `201`×20 then `429` (with the standard error contract) |
+
+Every failure path returns the one error contract `{timestamp, status, errorCode, message, path}`.
+The `shortUrl` field shows the configured `shortener.base-url` (default `:8080`), independent of the
+host port mapping — the service and redirects work on whatever host port you published.
+
+---
+
 ## Running the tests
 
 **Requires JDK 21** (the project's target; static analysis can't read newer JDK
