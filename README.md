@@ -41,6 +41,8 @@ export JAVA_HOME=$(/usr/libexec/java_home -v 21)   # macOS
 mvn -f shortener-service/pom.xml verify
 
 # Run the full stack (postgres + redis + service)
+# If a local Postgres already owns :5432, set a different host port first:
+#   cp .env.example .env   # then edit POSTGRES_HOST_PORT (Compose auto-reads root .env)
 docker compose up --build
 
 # Health, metrics, and API docs
