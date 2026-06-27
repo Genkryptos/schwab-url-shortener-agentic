@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#
+# Run a governed scenario over the URL shortener and emit artifacts + audit trail + metrics
+# into docs/scenarios/<name>/.
+#
+#   ./run <greenfield|brownfield|ambiguous>
+#
+# Requires JDK 21 (the build enforces it) and ANTHROPIC_API_KEY in the environment (the LLM
+# stages call the Anthropic API). release-readiness pauses for approval on stdin.
+set -euo pipefail
+
+usage() {
+  echo "usage: ./run <greenfield|brownfield|ambiguous>" >&2
+  exit 1
+}
+
+SCENARIO="${1:-}"
+case "$SCENARIO" in
+  greenfield|brownfield|ambiguous) ;;
+  *) usage ;;
+esac
+
+cd "$(dirname "$0")"
+
+if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+  echo "warning: ANTHROPIC_API_KEY is not set — the LLM stages will fail fast." >&2
+fi
+
+exec mvn -q spring-boot:run -Dspring-boot.run.arguments="$SCENARIO"

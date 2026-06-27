@@ -1,0 +1,210 @@
+# orchestrator-service
+
+A generic, governed **workflow execution engine** that coordinates the SDLC over the URL shortener
+(`requirements → design → implementation → (testing ∥ documentation) → release-readiness`). The
+engine is domain-agnostic; the SDLC graph and the LLM-backed stages are just one wiring of it.
+
+The design priority is **bounded autonomy**: stages execute automatically, but governance (gates,
+retries, rollback, policy, human approval) is explicit, and every transition is recorded in an
+append-only audit trail.
+
+## Architecture
+
+Dependencies point inward; the engine core has **zero Spring dependencies** and is unit-tested with
+fake stages.
+
+```
+infrastructure  (Spring, Redis, HTTP)   AnthropicLlmClient, RedisStateStore, ConsoleApprovalProvider
+      │  depends on
+engine.execution / stages / workflow    WorkflowEngine, LLM stages, SdlcWorkflow
+      │
+engine.governance / policy / graph      gates, RetryPolicy, Fallback, PolicyEngine, DependencyGraph
+      │
+engine.domain                           Stage, WorkflowContext, DecisionLog, StageResult  (no framework)
+```
+
+- **`StateStore`** is a port: `InMemoryStateStore` for tests, `RedisStateStore` for runtime
+  restart-survival. The engine never imports Redis.
+- **`LlmClient`** is a port: stages depend on the interface; `AnthropicLlmClient` is the only HTTP
+  detail, swappable with a fake in tests.
+- **`ApprovalProvider`** is a port: `ConsoleApprovalProvider` for CLI, injectable lambda in tests.
+
+## Core model
+
+| Concept | Responsibility |
+|---|---|
+| `Stage` | Unit of work: `dependsOn`, entry/exit gates, retry policy, fallback, approval gate, `execute`, `compensate`. |
+| `DependencyGraph` | Validates acyclicity + reference completeness at construction (typed exceptions); exposes deterministic topological **waves** for parallelism. |
+| `WorkflowContext` | Immutable cross-stage state. Every `put` appends a snapshot to an **append-only lineage** so history is reconstructable, never overwritten. |
+| `DecisionLog` / `DecisionEvent` | Append-only, structured record of every transition (entered, completed, failed, retrying, fallback, rollback, safe-stop, approval, policy, compensation-failed). |
+| `WorkflowEngine` | Drives the graph wave-by-wave under governance. |
+
+## Failure & concurrency semantics
+
+- **Entry gate** blocked → stage skipped, workflow continues. **Exit gate** rejected → treated as a
+  stage failure (compensation + rollback).
+- **Retries**: only `RetryableException` is retried, with bounded exponential back-off
+  (`maxAttempts`, counted and logged). Explicit `StageResult.Failure` and other exceptions are
+  non-retryable and go straight to fallback.
+- **Fallback**: a defined alternate path when retries are exhausted (`Success` continues the
+  workflow; `Failure` triggers rollback).
+- **Rollback**: completed stages are compensated in **reverse** completion order. Idempotent —
+  each `compensate()` runs at most once per run. A `compensate()` that throws is recorded as
+  `COMPENSATION_FAILED` and the sweep continues (never silently swallowed).
+- **Safe-stop**: a cooperative kill switch checked before each wave. The active stage completes
+  first; outcome is `SAFE_STOPPED`, distinct from `STAGE_FAILED`, and context is preserved.
+- **Parallel waves**: stages with no intra-wave dependency run concurrently on virtual threads.
+  Per-branch contexts merge deterministically (alphabetical by stage id) at the join; a failing
+  branch — including one that throws unexpectedly — propagates to rollback without deadlock
+  (`allOf().join()` is bounded by stage completion).
+- **Human approval** is handled only on sequential (single-stage) waves. An approval gate on a
+  stage that lands inside a parallel wave is rejected as a misconfiguration (fail fast), because
+  concurrent human approval over a single channel is unsound.
+
+## Policy guardrails
+
+A composable `PolicyEngine` (list of `PolicyRule` objects, not an if-chain) is evaluated before
+every stage. Shipped rules:
+
+- `NoSecretInContextRule` — blocks secret-shaped keys/values (password/secret/private-key, AWS
+  access-key / PEM patterns) leaking into the shared context.
+- `ArtifactPathAllowlistRule` — blocks artifact write targets outside allow-listed path prefixes.
+- `ArtifactContentLintRule` — blocks dangerous artifact content (`Runtime.exec`, `ProcessBuilder`,
+  `rm -rf`, template injection, `eval(`, `os.system(`).
+
+Violations block the stage pre-execution and are audited with the rule name + reason.
+
+## LLM stages
+
+`LlmTestingStage` and `LlmDocumentationStage` carry intent + constraints + acceptance criteria in
+the prompt; the response is an artifact validated by the stage's **exit gate** before it may pass.
+Failed validation routes into the retry/fallback path.
+
+**Security (`AnthropicLlmClient`)**: `RestClient` → `POST https://api.anthropic.com/v1/messages`.
+The API key value is never held in a field — it is resolved at call time through an injected
+supplier (default: the `ANTHROPIC_API_KEY` env var) and used only for the outbound header. It is
+never logged and never placed in an exception message; logs record only model name and
+prompt/response lengths. On a 4xx the response body is discarded (no cause chained). Transport has
+connect/read timeouts and bounded retries (4xx are not retried; 5xx/IO are).
+
+## Governed scenarios
+
+Three runnable workflows drive the shortener through the governed DAG, each emitting its artifact
+set + audit trace + metrics under `docs/scenarios/<name>/`:
+
+```bash
+export ANTHROPIC_API_KEY=sk-ant-...
+./run greenfield     # build the create + redirect core
+./run brownfield     # add the Redis cache
+./run ambiguous      # "add analytics" — a deliberately under-specified request
+```
+
+All three share `requirements → design → implementation → (testing ∥ documentation) →
+release-readiness`, but carry scenario-specific acceptance criteria enforced by stage validators
+(exit-gate via retry), not just prose:
+
+- **greenfield** — requirements/design/implementation must reference the create + redirect core.
+- **brownfield** — the **design** artifact must reason about the existing codebase (impacted
+  modules, data flows, cache invalidation points) *before* implementation runs, or the stage fails.
+- **ambiguous** — the **requirements** artifact must surface the ambiguities (definition of a click,
+  bot handling, real-time vs batch, referrer granularity) and a normalized spec with explicit
+  assumptions *before* any downstream stage proceeds.
+
+Each run writes `artifacts/<key>.md` per produced output, `audit-trace.txt` (the reconstructable
+event log), and `metrics.txt` (the reliability summary) — all derived from the one run, so they
+reconcile. `ScenarioCatalog` builds the DAGs; `ScenarioRunner` executes and persists. Scenario
+stages are declared with the reusable `LlmArtifactStage` (prompt + acceptance-criteria validator).
+
+## Dynamic re-planning on upstream change
+
+When an upstream artifact changes after downstream stages have already run, `WorkflowEngine.replan`
+takes the prior run's context + log and the changed stage id(s), marks **only** their transitive
+dependents stale, and re-executes exactly that subset — under the same entry/exit gates, approvals,
+policy, retry and rollback. Unaffected stages keep their prior outputs and are never re-run.
+
+- **Change-detection** is automatic: `StalenessDetector.changedStages(prior, current)` diffs two
+  contexts and attributes each changed key to the stage that originally produced it (via the prior
+  lineage), so the engine derives the changed set itself — `replan(graph, prior, current, log)`. A
+  caller may still name the changed stage(s) explicitly via the `Set<String>` overload.
+- **Staleness** is computed by `DependencyGraph.transitiveDependents(...)`, a BFS over the *existing*
+  dependency edges — no separate graph. The changed (seed) stages are excluded (their new artifact
+  is the trigger, not work to redo). Bounded by graph size.
+- **Re-execution** reuses the same wave-driven driver as `run`, filtered to the stale set, so all
+  governance applies identically on re-run.
+- **Audited distinctly**: a single `REPLAN_TRIGGERED` event (naming the changed → stale sets) plus a
+  `STAGE_STALE` event per affected stage, appended to the preserved prior log so the full history
+  (initial run + re-plan) stays reconstructable.
+
+**Scope:** change-detection, staleness-marking, and automatic re-execution are all implemented and
+tested. Detection operates on the workflow context (the engine's source of truth); mapping an
+external artifact edit (e.g. a file on disk) into a changed context value is the integration
+boundary left to the caller — the engine intentionally owns no filesystem-watching policy.
+
+## Reliability metrics & audit trail
+
+The `DecisionLog` is the **single source of truth**. Every transition — entered, completed, failed,
+skipped, retry, fallback, rollback start/compensate, compensation-failure, safe-stop, approval
+requested/granted/rejected, policy violation — is recorded with a timestamp and the run id, and the
+whole log is persisted (Redis) per wave boundary, so any run is fully reconstructable after the fact.
+
+`WorkflowMetrics.from(runId, log)` is a **pure function of the log** (no engine-side counters that
+could drift): success rate, retry/fallback/rollback counts, end-to-end latency, and MTTR (mean of
+recovery episodes — each retried-then-completed stage, plus the rollback sweep). `WorkflowResult`
+exposes `metrics()` for convenience, and `AuditReport.render(runId, log)` prints a human-readable
+trace + metrics summary (emitted automatically on each `run-sdlc`). Because the trace and the
+numbers come from the same log, they always reconcile.
+
+```
+=== Audit trace: sdlc-... ===
+  00:00:00.000  STAGE_ENTERED          requirements
+  ...
+=== Metrics: sdlc-... ===
+  stages: entered=6 completed=6 failed=0 skipped=0
+  success rate: 100.0%
+  retries=0 fallbacks=0 rollbacks=0 compensationFailures=0
+  policyViolations=0 approvals(granted/rejected)=1/0 safeStopped=false
+  end-to-end latency: 1.234s
+  MTTR: n/a
+```
+
+Metrics are derived on demand rather than separately persisted — keeping a single source of truth.
+A one-shot export to Micrometer/actuator (the dependency is already present) would be the next step
+if these need to be scraped; it must derive from the log, not live counters.
+
+## Build & run
+
+Requires **JDK 21** (the build enforces it; SpotBugs breaks on newer JDKs). Docker is required for
+the Redis integration test.
+
+```bash
+# from orchestrator-service/
+mvn verify                      # unit tests + Redis Testcontainers IT + Spotless + SpotBugs
+
+# run the SDLC workflow end-to-end (calls the Anthropic API; prompts for approval on the CLI)
+export ANTHROPIC_API_KEY=sk-ant-...
+mvn spring-boot:run -Dspring-boot.run.arguments=run-sdlc
+```
+
+Without the `run-sdlc` argument the app starts, initializes the engine, and exits the runner
+(useful for a smoke check). Redis connection defaults to `localhost:6379`
+(`REDIS_HOST` / `REDIS_PORT` to override).
+
+## Testing
+
+Unit tests use fake stages, fake `LlmClient`, injected `Sleeper`/`ApprovalProvider` — deterministic,
+no network, no `Thread.sleep` races. `RedisStateStoreIT` and `AnthropicLlmClientTest` cover the
+infrastructure edges (real Redis round-trip; in-process HTTP mock proving env-only key + no key in
+logs + no 4xx body leak).
+
+## When I'd add X (deliberately not built yet)
+
+- **Kafka / a durable queue**: not needed at this scale — a single CLI run drives one workflow.
+  Introduce it when workflows must be distributed across workers or survive process loss mid-stage
+  (today a crash mid-wave loses that wave; state is persisted per wave boundary).
+- **Redis TTL / eviction**: workflow state currently persists indefinitely. Add expiry once
+  retention requirements exist or state volume grows.
+- **Incremental decision-log persistence**: `DecisionLog.append` and per-wave `save` re-copy/
+  re-serialize the full history each step (O(n²)). Fine for small DAGs; switch to append-only
+  persistence if workflows get long.
+- **A non-CLI approval channel** (Slack/webhook): the `ApprovalProvider` port already allows it.
+```
