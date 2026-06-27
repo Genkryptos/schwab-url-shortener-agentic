@@ -1,0 +1,235 @@
+# shortener-service
+
+A production-minded URL shortener: create short links, redirect, see click stats,
+and soft-delete. Spring Boot 3 / Java 21, PostgreSQL as the system of record,
+Redis as a redirect cache, and in-app async for click analytics.
+
+This README is the practical guide — purpose, how to run it, every endpoint, and
+the design decisions with their trade-offs. For the deeper "why", see
+[../docs/architecture.md](../docs/architecture.md).
+
+---
+
+## What it does
+
+- **Shorten** a URL → a short code (Base62 of a DB sequence id), or a custom alias.
+- **Redirect** `GET /{code}` → `302` to the original URL (served from a Redis cache).
+- **Stats** per code: total clicks, last access, top referrers.
+- **Soft-delete** a code (keeps history; stops resolving).
+- Hardened: idempotent create, SSRF-safe input, one error contract, per-IP rate
+  limiting, OpenAPI docs, Prometheus metrics, JSON logs with a correlation id.
+
+---
+
+## Architecture (at a glance)
+
+```
+                                 HTTP clients
+                                      │
+   CorrelationIdFilter ──▶  ┌─────────▼──────────┐
+   RateLimitInterceptor ──▶ │  web   controllers │  HTTP ⇄ use cases, DTO validation,
+   (POST /shorten only)     │        + error adv.│  one error contract. No logic.
+                            └─────────┬──────────┘
+                                      │
+                            ┌─────────▼──────────┐
+                            │ service  use cases │  idempotency, validation orchestration,
+                            │          + tx      │  cache-aside, soft delete. Business logic.
+                            └──┬────────┬─────┬──┘
+                  ┌────────────┘        │     └────────────┐
+        ┌─────────▼────────┐   ┌────────▼───────┐   ┌──────▼───────────────┐
+        │ domain (pure)    │   │ cache          │   │ repository           │
+        │ Url, Base62 code │   │ RedirectCache  │   │ JPA entities, ports, │
+        │ SsrfGuard, etc.  │   │ (Redis│No-op)  │   │ UrlWriter            │
+        └──────────────────┘   └───────┬────────┘   └──────────┬───────────┘
+                                       │                        │
+   analytics: redirect ─record─▶ [bounded queue] ─worker─▶ repository ─▶ PostgreSQL
+              (off the hot path, reject-on-full)                        ▲   (system of record)
+                                       │                                │
+                                     Redis ◀───────── cache + rate-limit bucket store
+```
+
+Dependencies point inward; the `domain` package has **no** Spring/JPA imports.
+Full layering rules: [../docs/architecture.md §3](../docs/architecture.md).
+
+---
+
+## Design decisions (rationale & trade-offs)
+
+### Short codes: sequence + Base62 (not random + collision-check)
+The id comes from a Postgres sequence; Base62 encoding is a bijection, so codes
+are **unique by construction**. **Why:** no existence-check round-trip and no
+retry loop under contention — minting a code is a pure function. **Trade-off:**
+codes are **enumerable** (`1, 2, …`), which leaks volume and allows scraping.
+**Mitigation when needed:** encode a *permuted* id (keyed Feistel / HMAC salt) or
+a randomized step — still collision-free, now unguessable — by swapping the
+`ShortCodeGenerator` implementation.
+
+### Redirect caching: cache-aside (not write-through)
+Reads dominate and tolerate a tiny staleness window. **Cache-aside** keeps the
+cache off the write path entirely (create never touches Redis) and makes Redis
+strictly optional. **Why not write-through:** it would couple every create to
+Redis and add a failure mode to the write path for no real benefit here.
+**Trade-off:** a cold-start *thundering herd* is possible (see Reliability), and
+deletes must explicitly evict. Correctness is invariant to cache state: we only
+cache rows the DB has confirmed active+unexpired, with TTL bounded to the
+remaining expiry, so a hit can never serve a stale/expired URL.
+
+### Async analytics: loss semantics
+Clicks are recorded on a **bounded in-app queue** drained by a single worker, so
+recording is off the redirect's critical path. **Overflow policy: reject
+(drop-newest)** — a full queue drops the incoming event (counted + metered),
+never blocking the redirect. **Loss semantics:** this is best-effort in-memory
+buffering — on a hard crash (or shutdown past the drain window) queued events are
+**lost**. That is an accepted trade-off for analytics; the source of truth for
+links (Postgres) is never at risk.
+
+### Idempotency
+`POST /shorten` with the same URL (and no alias/expiry) returns the existing code,
+**no duplicate row**. "Same" = the *normalized* URL (lowercased scheme/host,
+default port/fragment/userinfo dropped, empty path → `/`, query preserved), keyed
+by its SHA-256. A **partial unique index** guarantees one canonical row even under
+concurrent identical creates — the loser of the race re-reads the winner's row, so
+there's no duplicate and no retry storm.
+
+### Redis-down degradation
+Every Redis call is wrapped: a failure is treated as a cache miss and the request
+is served from Postgres — a redirect **never 5xx's** on a cache outage. The outage
+is logged **WARN once** (not per request) and recovery logged once. Verified by a
+test that starts a real Redis, **stops it**, and asserts redirects still 302.
+
+### Why not Kafka (yet)
+At single-instance scale, Postgres + Redis + in-app async is the right amount of
+infrastructure. A durable log (Kafka) earns its place when going **multi-instance**
+makes per-node click buffering lossy on crash and counter contention real, or when
+analytics throughput outgrows synchronous DB writes. The seam is already there:
+swap `ClickEventSink` for a Kafka producer with a separate consumer that owns
+aggregation — the redirect path doesn't change.
+
+### Rate-limit key choice
+`POST /shorten` is limited per **client IP** (`getRemoteAddr()`), default
+**20/min** → `429` + `Retry-After`. **Why IP:** there's no auth yet, so it's the
+only client identity available. **Trade-off / caveat:** behind a proxy or load
+balancer `getRemoteAddr()` is the *proxy's* address (everyone shares one bucket) —
+there you must key off a trusted `X-Forwarded-For`/`Forwarded` header or, better,
+the authenticated principal. Limiter state is **per-instance**; see Reliability.
+
+---
+
+## Quickstart (`docker compose up`)
+
+From the **repository root** (compose builds Postgres 16, Redis 7, and the service):
+
+```bash
+docker compose up --build
+# wait for health to be UP (db + redis wired)
+curl -s localhost:8080/actuator/health
+```
+
+Service on `:8080`. API docs at <http://localhost:8080/swagger-ui.html>.
+
+---
+
+## Endpoints (curl)
+
+```bash
+# Create (201 new, 200 idempotent). Optional: "alias" (8–16 chars), "expiresAt" (ISO-8601 UTC).
+curl -i -X POST localhost:8080/api/v1/shorten \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://example.com/some/long/path?ref=newsletter"}'
+# → 201, body: {"shortCode":"3k","shortUrl":"http://localhost:8080/3k", ...}
+
+# Redirect (302 to the original URL; pass a Referer to populate top-referrers)
+curl -i -H 'Referer: https://news.example/article' localhost:8080/3k
+# → 302, Location: https://example.com/some/long/path?ref=newsletter
+
+# Stats
+curl -s localhost:8080/api/v1/urls/3k/stats
+# → {"clickCount":1,"lastAccessedAt":"...","createdAt":"...","topReferrers":[...]}
+
+# Soft-delete (204; code then resolves to 410 Gone)
+curl -i -X DELETE localhost:8080/api/v1/urls/3k
+
+# Error contract example (SSRF-prone target → 400)
+curl -s -X POST localhost:8080/api/v1/shorten \
+  -H 'Content-Type: application/json' -d '{"url":"http://169.254.169.254/"}'
+# → {"timestamp":"...","status":400,"errorCode":"UNSAFE_URL","message":"...","path":"/api/v1/shorten"}
+
+# Custom metrics
+curl -s localhost:8080/actuator/prometheus | grep shortener_
+```
+
+---
+
+## Running the tests
+
+**Requires JDK 21** (the project's target; static analysis can't read newer JDK
+runtime classes — the build enforces this and fails fast otherwise) and a running
+**Docker** (Testcontainers spins up real Postgres/Redis).
+
+```bash
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)     # macOS
+mvn -pl shortener-service verify                      # unit + integration + Spotless + SpotBugs
+```
+
+- **Unit** (no Spring): code generation, SSRF guard, URL normalization, alias rules.
+- **Integration** (`*IT`, Testcontainers): API, idempotency, cache (incl. a real
+  Redis-down test), analytics, rate limiting, observability, and concurrency.
+- **Static analysis**: Spotless (format/hygiene) and SpotBugs both fail the build
+  on violation.
+
+> If your daemon advertises a different Docker API range, override with
+> `-Ddocker.api.version=<x.y>`.
+
+---
+
+## Reliability & Scaling
+
+### Observed concurrency behavior
+`RedirectConcurrencyIT` releases **50 threads at once** (via a latch) against one
+hot code on real Postgres + Redis and asserts, deterministically:
+
+- **Zero errors** — every concurrent redirect returns `302`.
+- **Cache-aside is stable under contention** — once the code is warm, the entire
+  burst is served from Redis with **no additional DB lookups** (verified with a
+  repository spy): no duplicate-load, no thrash.
+- **Click accounting is eventually consistent, exactly once** — after the async
+  queue drains, the click count equals the number of redirects (warm-up + 50),
+  matching the documented async model.
+
+**Cold-start caveat:** cache-aside has a brief *thundering-herd* window — if many
+requests for a brand-new code arrive before the first populates the cache, each
+misses and loads the DB once. It self-heals as soon as the cache is warm. At scale,
+mitigate with request coalescing (singleflight) or short-TTL negative caching.
+
+### Horizontal scale (what changes when you add instances)
+The app is **stateless** (no session/in-JVM source of truth), so you can run many
+instances behind a load balancer. Two pieces of state are currently per-instance
+and are the explicit next steps for multi-instance correctness:
+
+| Concern | Today (single instance) | At horizontal scale |
+| ------- | ----------------------- | ------------------- |
+| Redirect cache | Redis (already shared) | unchanged; consider singleflight for cold-key herds |
+| Rate limiting | in-memory bucket per instance | back Bucket4j with a **shared store** (`bucket4j-redis`); also bounds memory via key TTL |
+| Click analytics | in-app queue → DB (per-node, lossy on crash) | publish to a **durable log (Kafka)**; a consumer owns aggregation — swap `ClickEventSink` |
+| Rate-limit key | client IP | trusted `X-Forwarded-For` / authenticated principal behind a proxy |
+| System of record | single Postgres | read replicas for redirects/stats; partition/shard if write volume demands |
+
+None of these require touching the redirect/create paths — the seams
+(`RedirectCache`, `ClickEventSink`, the Bucket4j store, the rate-limit key
+function) are already in place.
+
+---
+
+## Configuration
+
+All under `shortener.*` in `application.yml`, env-overridable:
+
+| Property | Default | Meaning |
+| -------- | ------- | ------- |
+| `shortener.base-url` | `http://localhost:8080` | host used to build returned short links (fails fast if blank) |
+| `shortener.cache.enabled` / `.ttl` | `true` / `1h` | redirect cache on/off; max cache TTL (effective = min(ttl, time-to-expiry)) |
+| `shortener.analytics.queue-capacity` | `10000` | bounded click queue size (overflow drops newest) |
+| `shortener.rate-limit.enabled` / `.capacity` / `.period` | `true` / `20` / `1m` | per-IP limit on `POST /shorten` |
+
+Datasource/Redis use the standard `SPRING_DATASOURCE_*` / `SPRING_DATA_REDIS_*`
+variables.
