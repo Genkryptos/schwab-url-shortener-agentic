@@ -35,4 +35,7 @@ public interface UrlRepository extends JpaRepository<UrlEntity, Long> {
     @Query("select u from UrlEntity u "
             + "where u.urlHash = :urlHash and u.customAlias = false and u.expiresAt is null")
     Optional<UrlEntity> findCanonicalByUrlHash(@Param("urlHash") String urlHash);
+
+    /** Delete the row for a short code, if any. @return number of rows removed. */
+    long deleteByShortCode(String shortCode);
 }

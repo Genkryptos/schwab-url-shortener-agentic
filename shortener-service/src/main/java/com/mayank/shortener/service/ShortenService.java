@@ -1,5 +1,7 @@
 package com.mayank.shortener.service;
 
+import com.mayank.shortener.cache.RedirectCache;
+import com.mayank.shortener.config.ShortenerProperties;
 import com.mayank.shortener.domain.AliasAlreadyExistsException;
 import com.mayank.shortener.domain.Aliases;
 import com.mayank.shortener.domain.InvalidUrlException;
@@ -16,6 +18,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
 
@@ -40,10 +43,20 @@ import java.util.Optional;
  *       dependency on this path to degrade around.</li>
  * </ul>
  *
- * <h2>Resolve</h2>
- * Read-only and naturally idempotent/safe under concurrency. Unknown code → 404;
- * expired or deactivated → 410. (Click accounting is deferred to the async
- * analytics phase so the redirect path stays read-only here.)
+ * <h2>Resolve (cache-aside)</h2>
+ * Read-only, idempotent, safe under concurrency. Look the code up in the redirect
+ * cache; on a miss go to the DB and populate. Unknown code → 404; expired or
+ * deactivated → 410. (Click accounting is deferred to the async analytics phase so
+ * the redirect path stays read-only here.)
+ *
+ * <p><b>Correctness is invariant to cache state.</b> We populate the cache only
+ * after the DB confirms the mapping is active and not expired, and we bound the
+ * TTL to the URL's remaining time-to-expiry — so a cache hit can never serve an
+ * expired or unknown URL. {@link #delete} evicts. If Redis is unavailable, the
+ * cache degrades to a no-op (see {@link RedirectCache}) and we serve from the DB;
+ * a redirect never 5xx's because of a cache outage.
+ *
+ * <p>Only the redirect lookup is cached — never the create path.
  */
 @Service
 public class ShortenService {
@@ -51,15 +64,21 @@ public class ShortenService {
     private final UrlRepository repository;
     private final UrlWriter writer;
     private final UrlValidator urlValidator;
+    private final RedirectCache redirectCache;
+    private final Duration maxCacheTtl;
     private final Clock clock;
 
     public ShortenService(UrlRepository repository,
                           UrlWriter writer,
                           UrlValidator urlValidator,
+                          RedirectCache redirectCache,
+                          ShortenerProperties properties,
                           Clock clock) {
         this.repository = repository;
         this.writer = writer;
         this.urlValidator = urlValidator;
+        this.redirectCache = redirectCache;
+        this.maxCacheTtl = properties.cache().ttl();
         this.clock = clock;
     }
 
@@ -85,8 +104,37 @@ public class ShortenService {
         return createCanonical(normalized, urlHash, now);
     }
 
-    @Transactional(readOnly = true)
-    public Url resolve(String code) {
+    /**
+     * Resolve a short code to its target URL for redirecting (cache-aside).
+     *
+     * @throws ShortCodeNotFoundException if the code is unknown (→ 404)
+     * @throws ShortCodeGoneException     if it is expired or deactivated (→ 410)
+     */
+    public String resolveTarget(String code) {
+        Optional<String> cached = redirectCache.lookup(code);
+        if (cached.isPresent()) {
+            return cached.get();
+        }
+        Url url = loadValid(code); // DB read; throws 404/410
+        Instant now = clock.instant();
+        redirectCache.store(code, url.originalUrl(), cacheTtl(url, now));
+        return url.originalUrl();
+    }
+
+    /**
+     * Delete the URL for a short code and evict it from the cache. Eviction is
+     * best-effort: if Redis is unavailable the stale mapping persists at most until
+     * its (expiry-bounded) TTL — we favor availability over immediate global
+     * eviction, consistent with never failing a request on a cache outage.
+     */
+    @Transactional
+    public void delete(String code) {
+        repository.deleteByShortCode(code);
+        redirectCache.evict(code);
+    }
+
+    /** DB lookup with active/expiry checks. */
+    private Url loadValid(String code) {
         Url url = repository.findByShortCode(code)
                 .map(UrlEntity::toDomain)
                 .orElseThrow(() -> new ShortCodeNotFoundException(code));
@@ -100,6 +148,16 @@ public class ShortenService {
             throw new ShortCodeGoneException(code);
         }
         return url;
+    }
+
+    /** Bounded TTL: the smaller of the configured max and the remaining time-to-expiry. */
+    private Duration cacheTtl(Url url, Instant now) {
+        return url.expiresAt()
+                .map(expiry -> {
+                    Duration untilExpiry = Duration.between(now, expiry);
+                    return untilExpiry.compareTo(maxCacheTtl) < 0 ? untilExpiry : maxCacheTtl;
+                })
+                .orElse(maxCacheTtl);
     }
 
     private CreateShortUrlResult createWithAlias(String alias, String normalized, String urlHash,

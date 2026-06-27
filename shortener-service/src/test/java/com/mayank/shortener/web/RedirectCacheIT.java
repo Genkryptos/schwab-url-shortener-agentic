@@ -1,0 +1,100 @@
+package com.mayank.shortener.web;
+
+import com.mayank.shortener.domain.UrlHashes;
+import com.mayank.shortener.repository.UrlEntity;
+import com.mayank.shortener.repository.UrlRepository;
+import com.mayank.shortener.repository.UrlWriter;
+import com.mayank.shortener.service.ShortenService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
+
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Cache behaviour against a real Redis + Postgres: a second redirect is served
+ * from cache (no DB hit), and delete evicts so the code stops resolving.
+ */
+@SpringBootTest
+@AutoConfigureMockMvc
+@Testcontainers
+class RedirectCacheIT {
+
+    @Container
+    @ServiceConnection
+    static final PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>("postgres:16");
+
+    @Container
+    static final GenericContainer<?> redis =
+            new GenericContainer<>(DockerImageName.parse("redis:7")).withExposedPorts(6379);
+
+    @DynamicPropertySource
+    static void redisProperties(DynamicPropertyRegistry registry) {
+        registry.add("spring.data.redis.host", redis::getHost);
+        registry.add("spring.data.redis.port", () -> redis.getMappedPort(6379));
+    }
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private UrlWriter writer;
+
+    @Autowired
+    private ShortenService shortenService;
+
+    @SpyBean
+    private UrlRepository repository;
+
+    @BeforeEach
+    void cleanUp() {
+        repository.deleteAll();
+    }
+
+    @Test
+    void secondRedirectIsServedFromCache_noSecondDbLookup() throws Exception {
+        String code = insert("https://example.com/cache-hit");
+
+        mockMvc.perform(get("/" + code)).andExpect(status().isFound()); // miss → DB → populate
+        mockMvc.perform(get("/" + code)).andExpect(status().isFound()); // hit → no DB
+
+        verify(repository, times(1)).findByShortCode(code);
+    }
+
+    @Test
+    void deleteEvictsCache_soCodeStopsResolving() throws Exception {
+        String code = insert("https://example.com/to-delete");
+
+        mockMvc.perform(get("/" + code)).andExpect(status().isFound()); // populate cache
+
+        shortenService.delete(code); // deletes row AND evicts cache
+
+        // If eviction failed, the cached entry would still 302; it must now 404.
+        mockMvc.perform(get("/" + code)).andExpect(status().isNotFound());
+    }
+
+    private String insert(String url) {
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        UrlEntity saved = writer.insert(
+                UrlEntity.forGeneratedCode(url, UrlHashes.sha256Hex(url), now, null));
+        return saved.getShortCode();
+    }
+}

@@ -1,7 +1,6 @@
 package com.mayank.shortener.web;
 
 import com.mayank.shortener.config.ShortenerProperties;
-import com.mayank.shortener.domain.Url;
 import com.mayank.shortener.service.CreateShortUrlCommand;
 import com.mayank.shortener.service.CreateShortUrlResult;
 import com.mayank.shortener.service.ShortenService;
@@ -48,10 +47,10 @@ public class ShortenController {
      */
     @GetMapping("/{code:[0-9A-Za-z_-]{1,16}}")
     public ResponseEntity<Void> redirect(@PathVariable String code) {
-        Url url = shortenService.resolve(code);
+        String target = shortenService.resolveTarget(code);
         // Set Location verbatim — the stored URL is already validated/normalized.
         return ResponseEntity.status(HttpStatus.FOUND)
-                .header(HttpHeaders.LOCATION, url.originalUrl())
+                .header(HttpHeaders.LOCATION, target)
                 .build();
     }
 }

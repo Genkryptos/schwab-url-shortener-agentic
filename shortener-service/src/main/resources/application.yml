@@ -50,6 +50,11 @@ server:
 shortener:
   # Public base URL used to build returned short links; code is appended as /code.
   base-url: ${SHORTENER_BASE_URL:http://localhost:8080}
+  cache:
+    # Redirect-lookup cache (Redis). Disable to always serve redirects from the DB.
+    enabled: ${SHORTENER_CACHE_ENABLED:true}
+    # Max time a code→URL mapping is cached; effective TTL is min(this, time-to-expiry).
+    ttl: ${SHORTENER_CACHE_TTL:1h}
 
 springdoc:
   swagger-ui:

@@ -1,15 +1,19 @@
 package com.mayank.shortener.config;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
+import org.springframework.boot.context.properties.bind.DefaultValue;
+
+import java.time.Duration;
 
 /**
  * Externalized configuration for the shortener.
  *
- * @param baseUrl public base URL used to build the returned short link
- *                (e.g. {@code https://sho.rt}); the code is appended as {@code /code}.
+ * @param baseUrl      public base URL used to build the returned short link
+ *                     (e.g. {@code https://sho.rt}); the code is appended as {@code /code}.
+ * @param cache        redirect-cache settings (see {@link Cache})
  */
 @ConfigurationProperties(prefix = "shortener")
-public record ShortenerProperties(String baseUrl) {
+public record ShortenerProperties(String baseUrl, @DefaultValue Cache cache) {
 
     public ShortenerProperties {
         if (baseUrl == null || baseUrl.isBlank()) {
@@ -20,5 +24,17 @@ public record ShortenerProperties(String baseUrl) {
         if (baseUrl.endsWith("/")) {
             baseUrl = baseUrl.substring(0, baseUrl.length() - 1);
         }
+    }
+
+    /**
+     * Redirect-cache settings. Only the redirect lookup is cached.
+     *
+     * @param enabled whether to use Redis for the redirect cache (false → no-op,
+     *                always serve from the DB)
+     * @param ttl     maximum time a mapping is cached; the effective TTL is the
+     *                smaller of this and the URL's remaining time-to-expiry
+     */
+    public record Cache(@DefaultValue("true") boolean enabled,
+                        @DefaultValue("1h") Duration ttl) {
     }
 }
