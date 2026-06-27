@@ -15,11 +15,14 @@ import com.mayank.orchestrator.engine.graph.DependencyGraph;
 import com.mayank.orchestrator.engine.llm.LlmClient;
 import com.mayank.orchestrator.engine.llm.LlmRequest;
 import com.mayank.orchestrator.engine.llm.LlmResponse;
+import com.mayank.orchestrator.engine.stages.LlmArtifactStage;
 import com.mayank.orchestrator.engine.stages.LlmDocumentationStage;
 import com.mayank.orchestrator.engine.stages.LlmTestingStage;
 import com.mayank.orchestrator.engine.store.InMemoryStateStore;
+import com.mayank.orchestrator.infrastructure.llm.LlmException;
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.Optional;
 import java.util.Queue;
 import org.junit.jupiter.api.Test;
 
@@ -216,6 +219,30 @@ class LlmStageTest {
         assertThat(result.log().forStage("documentation"))
                 .anyMatch(e -> e.type() == EventType.STAGE_RETRYING);
         assertThat(result.log().forStage("documentation"))
+                .anyMatch(e -> e.type() == EventType.FALLBACK_ATTEMPTED);
+    }
+
+    // ── provider transport failure routing ────────────────────────────────────
+
+    /**
+     * A provider HTTP failure surfaces as {@link LlmException} (not a raw 5xx) from the adapter;
+     * through a stage it must route into the engine's fallback path, not escape.
+     */
+    @Test
+    void providerLlmException_routesToFallback_workflowFails() {
+        LlmClient throwing = request -> {
+            throw new LlmException("LLM provider openai-compatible failed after 3 transport attempts");
+        };
+        Stage stage = new LlmArtifactStage(
+                "requirements", List.of(), throwing, "sys", "usr", "out", a -> Optional.empty());
+
+        WorkflowEngine engine = new WorkflowEngine(new InMemoryStateStore(), Sleeper.noOp());
+        WorkflowResult result = engine.run(
+                new DependencyGraph(List.of(stage)), WorkflowContext.start("wf-llm-exception"));
+
+        assertThat(result.succeeded()).isFalse();
+        assertThat(result.failedStageId()).isEqualTo("requirements");
+        assertThat(result.log().forStage("requirements"))
                 .anyMatch(e -> e.type() == EventType.FALLBACK_ATTEMPTED);
     }
 

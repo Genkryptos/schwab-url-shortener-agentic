@@ -50,6 +50,7 @@ class AnthropicLlmClientTest {
                 new ObjectMapper(),
                 RestClient.create(),
                 "http://localhost:" + server.getAddress().getPort() + path,
+                "claude-opus-4-8",
                 () -> TEST_KEY,
                 Sleeper.noOp());
     }
@@ -130,6 +131,7 @@ class AnthropicLlmClientTest {
                 new ObjectMapper(),
                 RestClient.create(),
                 "http://localhost:" + server.getAddress().getPort() + "/v1/messages",
+                "claude-opus-4-8",
                 () -> "",
                 Sleeper.noOp());
 
@@ -153,7 +155,7 @@ class AnthropicLlmClientTest {
         AnthropicLlmClient client = clientFor("/v1/messages");
 
         assertThatThrownBy(() -> client.complete(new LlmRequest("m", null, "user")))
-                .isInstanceOf(LlmTransportException.class)
+                .isInstanceOf(LlmException.class)
                 .hasMessageContaining("401")
                 .extracting(t -> t.getMessage() + " | " + String.valueOf(t.getCause()))
                 .satisfies(s -> assertThat((String) s).doesNotContain("LEAKED_BODY_SENTINEL"));

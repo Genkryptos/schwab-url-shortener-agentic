@@ -80,12 +80,42 @@ Violations block the stage pre-execution and are audited with the rule name + re
 the prompt; the response is an artifact validated by the stage's **exit gate** before it may pass.
 Failed validation routes into the retry/fallback path.
 
-**Security (`AnthropicLlmClient`)**: `RestClient` → `POST https://api.anthropic.com/v1/messages`.
-The API key value is never held in a field — it is resolved at call time through an injected
-supplier (default: the `ANTHROPIC_API_KEY` env var) and used only for the outbound header. It is
-never logged and never placed in an exception message; logs record only model name and
-prompt/response lengths. On a 4xx the response body is discarded (no cause chained). Transport has
-connect/read timeouts and bounded retries (4xx are not retried; 5xx/IO are).
+### Providers (selectable by config)
+
+Stages depend only on the `LlmClient` port. Three providers are wired behind it; switching is a
+one-line config change (`llm.provider`, or the `LLM_PROVIDER` env var) — the engine and stages are
+untouched. `LlmClientFactory` resolves the provider to an adapter with its own config block; the key
+for each provider comes from **its own env var only** (validated at startup — selecting a provider
+whose key var is unset fails fast).
+
+| `llm.provider` | Adapter | Base URL | Key env var |
+| -------------- | ------- | -------- | ----------- |
+| `anthropic` (default) | `AnthropicLlmClient` | `https://api.anthropic.com/v1/messages` | `ANTHROPIC_API_KEY` |
+| `openai` | `OpenAiCompatibleLlmClient` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| `openrouter` | `OpenAiCompatibleLlmClient` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+
+```bash
+LLM_PROVIDER=openai     OPENAI_API_KEY=...     ./run greenfield
+LLM_PROVIDER=openrouter OPENROUTER_API_KEY=... ./run greenfield   # + optional OPENROUTER_HTTP_REFERER / OPENROUTER_X_TITLE
+```
+
+Only **two** adapters exist: OpenAI and OpenRouter share the OpenAI wire format, so OpenRouter reuses
+`OpenAiCompatibleLlmClient` and differs only in config (base URL, key var, optional `HTTP-Referer` /
+`X-Title` ranking headers). Each provider's `model` is set in its config block and is authoritative.
+
+**Schema mapping (common `LlmRequest` → provider):**
+- *Anthropic* — system prompt is a top-level `system` field, user prompt is the single
+  `messages:[{role:user}]`, `max_tokens` required; auth `x-api-key` + `anthropic-version`; response
+  text `content[0].text`.
+- *OpenAI-compatible* — system + user are `messages` entries (`role:system` / `role:user`), `model`
+  + `max_tokens` in the body, `POST {base-url}/chat/completions`; auth `Authorization: Bearer`;
+  response text `choices[0].message.content`.
+
+**Security (both adapters)**: the key value is never held in a field — resolved at call time via a
+supplier, used only for the outbound auth header, never logged, never in an exception message. A 4xx
+response body is discarded (no cause chained). A provider HTTP failure becomes a typed `LlmException`
+(never a raw 5xx) and routes to the stage's fallback. Transport (shared `LlmHttp`) has connect/read
+timeouts and bounded retries — 4xx not retried, 5xx/IO retried with backoff.
 
 ## Governed scenarios
 

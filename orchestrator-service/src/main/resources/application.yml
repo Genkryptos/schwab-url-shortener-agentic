@@ -1,3 +1,21 @@
+llm:
+  # One-line provider switch: anthropic | openai | openrouter (default anthropic).
+  provider: ${LLM_PROVIDER:anthropic}
+  anthropic:
+    base-url: https://api.anthropic.com/v1/messages   # full Messages endpoint
+    model: claude-opus-4-8
+    key-env: ANTHROPIC_API_KEY
+  openai:
+    base-url: https://api.openai.com/v1               # adapter POSTs {base-url}/chat/completions
+    model: gpt-4o-mini
+    key-env: OPENAI_API_KEY
+  openrouter:
+    base-url: https://openrouter.ai/api/v1            # adapter POSTs {base-url}/chat/completions
+    model: openai/gpt-4o-mini
+    key-env: OPENROUTER_API_KEY
+    http-referer: ${OPENROUTER_HTTP_REFERER:}         # optional OpenRouter ranking headers
+    x-title: ${OPENROUTER_X_TITLE:}
+
 spring:
   application:
     name: orchestrator-service

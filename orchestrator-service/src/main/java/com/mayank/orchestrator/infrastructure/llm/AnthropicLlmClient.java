@@ -6,144 +6,91 @@ import com.mayank.orchestrator.engine.governance.Sleeper;
 import com.mayank.orchestrator.engine.llm.LlmClient;
 import com.mayank.orchestrator.engine.llm.LlmRequest;
 import com.mayank.orchestrator.engine.llm.LlmResponse;
-import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
-import org.springframework.stereotype.Component;
-import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 
 /**
- * Calls the Anthropic Messages API via Spring RestClient.
+ * Adapter for the Anthropic Messages API: {@code POST {baseUrl}} (the full
+ * {@code /v1/messages} endpoint) in the Anthropic schema.
  *
- * <p><strong>Security invariants (non-negotiable):</strong>
- * <ul>
- *   <li>The key <em>value</em> is never held in a field — it is resolved at call time through an
- *       injected supplier (default: the {@code ANTHROPIC_API_KEY} env var) and used only for the
- *       outbound header. Never logged, never placed in an exception message.
- *   <li>Logs record only model name, prompt lengths, and response length.
- *   <li>On a 4xx the response body is discarded (no cause chained) so it cannot leak via logs.
- * </ul>
+ * <p><strong>Schema mapping (internal → Anthropic):</strong> the system prompt is a
+ * <em>top-level</em> {@code system} field (not a message), the user prompt is the single
+ * {@code messages:[{role:user}]} entry, and {@code max_tokens} is <em>required</em>. Auth header is
+ * {@code x-api-key} plus the {@code anthropic-version} header. Response text is
+ * {@code content[0].text}.
  *
- * <p><strong>Transport resilience:</strong> up to {@value #MAX_TRANSPORT_RETRIES} attempts with
- * exponential back-off (1 s, 2 s). 4xx responses are not retried — they indicate a bad request or
- * auth failure, both of which are permanent. Only the engine's {@code RetryPolicy} (driven by
- * {@code RetryableException}) drives semantic retries; this class handles only transport errors.
+ * <p>Constructed by {@link LlmClientFactory} — not a Spring component. The configured
+ * {@code model} is authoritative (the provider, not the stage, owns model choice);
+ * {@link LlmRequest#model()} is used only as a fallback when no model is configured.
+ *
+ * <p><strong>Security:</strong> the key value is never stored in a field — it is resolved through a
+ * supplier at call time and used only for the outbound header; never logged, never in an exception
+ * message. Transport resilience + safe logging live in {@link LlmHttp}.
  */
-@Component
-public class AnthropicLlmClient implements LlmClient {
+public final class AnthropicLlmClient implements LlmClient {
 
     private static final Logger log = LoggerFactory.getLogger(AnthropicLlmClient.class);
 
-    private static final String API_URL = "https://api.anthropic.com/v1/messages";
     private static final String ANTHROPIC_VERSION = "2023-06-01";
     private static final int MAX_TOKENS = 1024;
     private static final int MAX_TRANSPORT_RETRIES = 3;
 
-    private final RestClient restClient;
     private final ObjectMapper objectMapper;
-    private final String apiUrl;
+    private final RestClient restClient;
+    private final String endpoint;
+    private final String model;
     private final Supplier<String> apiKeySupplier;
     private final Sleeper sleeper;
 
-    /** Production wiring: HTTPS endpoint, key from {@code ANTHROPIC_API_KEY}, real back-off. */
-    public AnthropicLlmClient(ObjectMapper objectMapper) {
-        this(
-                objectMapper,
-                defaultRestClient(),
-                API_URL,
-                () -> System.getenv("ANTHROPIC_API_KEY"),
-                Sleeper.real());
-    }
-
-    /**
-     * Test/advanced seam: the endpoint, key provider, HTTP client, and back-off are all injectable
-     * so the transport can be exercised against a local mock without network or a real key.
-     */
-    AnthropicLlmClient(
+    public AnthropicLlmClient(
             ObjectMapper objectMapper,
             RestClient restClient,
-            String apiUrl,
+            String endpoint,
+            String model,
             Supplier<String> apiKeySupplier,
             Sleeper sleeper) {
         this.objectMapper = objectMapper;
         this.restClient = restClient;
-        this.apiUrl = apiUrl;
+        this.endpoint = endpoint;
+        this.model = model;
         this.apiKeySupplier = apiKeySupplier;
         this.sleeper = sleeper;
     }
 
-    private static RestClient defaultRestClient() {
-        HttpClient httpClient = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(5))
-                .build();
-        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
-        factory.setReadTimeout(Duration.ofSeconds(30));
-        return RestClient.builder()
-                .requestFactory(factory)
-                .build();
+    static RestClient defaultRestClient() {
+        return LlmHttp.defaultRestClient(Duration.ofSeconds(5), Duration.ofSeconds(30));
     }
 
     @Override
     public LlmResponse complete(LlmRequest request) {
-        // Key resolved at call time — never stored as a key field, only behind a supplier
-        String apiKey = requireApiKey();
-        String requestBody = buildBody(request);
+        String apiKey = requireApiKey(); // resolved at call time; never stored as a field
+        String wireModel = (model != null && !model.isBlank()) ? model : request.model();
+        String body = buildBody(request, wireModel);
 
-        Exception lastException = null;
-        for (int attempt = 1; attempt <= MAX_TRANSPORT_RETRIES; attempt++) {
-            try {
-                log.info("llm_request model={} system_len={} user_len={} attempt={}",
-                        request.model(),
-                        request.systemPrompt() != null ? request.systemPrompt().length() : 0,
-                        request.userPrompt().length(),
-                        attempt);
+        log.info("llm_request provider=anthropic model={} system_len={} user_len={}",
+                wireModel,
+                request.systemPrompt() != null ? request.systemPrompt().length() : 0,
+                request.userPrompt().length());
 
-                String responseBody = restClient.post()
-                        .uri(apiUrl)
-                        .header("x-api-key", apiKey)
-                        .header("anthropic-version", ANTHROPIC_VERSION)
-                        .header("content-type", "application/json")
-                        .body(requestBody)
-                        .retrieve()
-                        .body(String.class);
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("x-api-key", apiKey);
+        headers.put("anthropic-version", ANTHROPIC_VERSION);
+        headers.put("content-type", "application/json");
 
-                if (responseBody == null) {
-                    throw new LlmTransportException("LLM API returned empty body");
-                }
+        String responseBody = LlmHttp.post(
+                restClient, "anthropic", endpoint, headers, body, MAX_TRANSPORT_RETRIES, sleeper);
 
-                LlmResponse response = parseResponse(responseBody);
-                log.info("llm_response model={} response_len={}", request.model(), response.text().length());
-                return response;
-
-            } catch (HttpClientErrorException e) {
-                // 4xx — bad request or auth error; do not retry.
-                // Status code only: the cause is intentionally dropped because its message carries
-                // the raw response body, which must never propagate into our logs/exception chain.
-                throw new LlmTransportException(
-                        "LLM API rejected request with status " + e.getStatusCode().value());
-
-            } catch (LlmTransportException e) {
-                throw e;
-
-            } catch (Exception e) {
-                lastException = e;
-                log.warn("llm_transport_error attempt={} of={} type={}",
-                        attempt, MAX_TRANSPORT_RETRIES, e.getClass().getSimpleName());
-                if (attempt < MAX_TRANSPORT_RETRIES) {
-                    sleeper.sleep(Duration.ofMillis(1000L << (attempt - 1)));
-                }
-            }
-        }
-
-        throw new LlmTransportException(
-                "LLM call failed after " + MAX_TRANSPORT_RETRIES + " transport attempts", lastException);
+        LlmResponse response = parseResponse(responseBody);
+        log.info("llm_response provider=anthropic response_len={}", response.text().length());
+        return response;
     }
 
-    private String buildBody(LlmRequest request) {
+    private String buildBody(LlmRequest request, String wireModel) {
         try {
             var messages = objectMapper.createArrayNode()
                     .add(objectMapper.createObjectNode()
@@ -151,7 +98,7 @@ public class AnthropicLlmClient implements LlmClient {
                             .put("content", request.userPrompt()));
 
             var body = objectMapper.createObjectNode()
-                    .put("model", request.model())
+                    .put("model", wireModel)
                     .put("max_tokens", MAX_TOKENS);
 
             if (request.systemPrompt() != null && !request.systemPrompt().isBlank()) {
@@ -161,23 +108,21 @@ public class AnthropicLlmClient implements LlmClient {
 
             return objectMapper.writeValueAsString(body);
         } catch (Exception e) {
-            throw new LlmTransportException("Failed to serialize LLM request", e);
+            throw new LlmException("Failed to serialize Anthropic request", e);
         }
     }
 
     private LlmResponse parseResponse(String responseBody) {
         try {
-            JsonNode root = objectMapper.readTree(responseBody);
-            JsonNode contentArray = root.path("content");
-            if (contentArray.isArray() && contentArray.size() > 0) {
-                String text = contentArray.get(0).path("text").asText();
-                return new LlmResponse(text);
+            JsonNode content = objectMapper.readTree(responseBody).path("content");
+            if (content.isArray() && content.size() > 0) {
+                return new LlmResponse(content.get(0).path("text").asText());
             }
-            throw new LlmTransportException("LLM response missing content array");
-        } catch (LlmTransportException e) {
+            throw new LlmException("Anthropic response missing content array");
+        } catch (LlmException e) {
             throw e;
         } catch (Exception e) {
-            throw new LlmTransportException("Failed to parse LLM response", e);
+            throw new LlmException("Failed to parse Anthropic response", e);
         }
     }
 

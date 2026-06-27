@@ -470,7 +470,8 @@ domain  (no framework)                            Stage, WorkflowContext, Decisi
 ```
 
 Ports keep infrastructure out of the core: `StateStore` (→ `InMemoryStateStore` /
-`RedisStateStore`), `LlmClient` (→ `AnthropicLlmClient` / fakes), `ApprovalProvider`
+`RedisStateStore`), `LlmClient` (→ `AnthropicLlmClient` / `OpenAiCompatibleLlmClient` / fakes,
+selected by `LlmClientFactory`), `ApprovalProvider`
 (→ `ConsoleApprovalProvider` / injected lambdas).
 
 ## P2.2 Orchestration model
@@ -547,10 +548,13 @@ Every capability points at the concrete class/mechanism and the test that proves
 | **Reliability metrics** | `engine/observability/WorkflowMetrics` (pure fn of the log); `WorkflowResult.metrics()` | `WorkflowMetricsTest` (counts reconcile, exact MTTR/latency) |
 | **Dynamic re-planning** | `WorkflowEngine.replan`; `engine/execution/StalenessDetector`; `DependencyGraph.transitiveDependents` | `ReplanTest`, `StalenessDetectorTest` |
 
-Supporting: LLM port `engine/llm/LlmClient` → `infrastructure/llm/AnthropicLlmClient`
-(env-only key, no key/body in logs — `AnthropicLlmClientTest`); stages `LlmArtifactStage`,
-`LlmTestingStage`, `LlmDocumentationStage`; scenarios `workflow/ScenarioCatalog` +
-`ScenarioRunner` (`ScenarioCatalogTest`, `ScenarioRunnerTest`).
+Supporting: LLM port `engine/llm/LlmClient` with **three config-selectable providers** behind two
+adapters — `infrastructure/llm/LlmClientFactory` resolves `llm.provider` to `AnthropicLlmClient`
+(anthropic) or `OpenAiCompatibleLlmClient` (openai + openrouter, shared OpenAI wire format), each
+keyed from its own env var (fail-fast at startup), shared transport/security in `LlmHttp`, typed
+`LlmException` (`AnthropicLlmClientTest`, `OpenAiCompatibleLlmClientTest`, `LlmClientFactoryTest`);
+stages `LlmArtifactStage`, `LlmTestingStage`, `LlmDocumentationStage`; scenarios
+`workflow/ScenarioCatalog` + `ScenarioRunner` (`ScenarioCatalogTest`, `ScenarioRunnerTest`).
 
 ## Build & test (Part 2)
 
