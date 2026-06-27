@@ -123,11 +123,15 @@ Three runnable workflows drive the shortener through the governed DAG, each emit
 set + audit trace + metrics under `docs/scenarios/<name>/`:
 
 ```bash
-export ANTHROPIC_API_KEY=sk-ant-...
-./run greenfield     # build the create + redirect core
-./run brownfield     # add the Redis cache
-./run ambiguous      # "add analytics" — a deliberately under-specified request
+cp .env.example .env     # then edit .env: set LLM_PROVIDER + the matching <PROVIDER>_API_KEY
+./run greenfield         # build the create + redirect core
+./run brownfield         # add the Redis cache
+./run ambiguous          # "add analytics" — a deliberately under-specified request
 ```
+
+`./run` auto-loads `.env` (gitignored) and exports it for the run — Spring Boot does not read `.env`
+natively, so this is the bridge. Keys live in env vars only (never in `application.yml`, which is
+committed). You can skip `.env` and just `export <PROVIDER>_API_KEY=...` in your shell instead.
 
 All three share `requirements → design → implementation → (testing ∥ documentation) →
 release-readiness`, but carry scenario-specific acceptance criteria enforced by stage validators

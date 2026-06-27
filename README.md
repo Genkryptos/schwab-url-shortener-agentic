@@ -17,8 +17,9 @@ human approval) with a reconstructable audit trail and reliability metrics.
 
 - **JDK 21** (`export JAVA_HOME=$(/usr/libexec/java_home -v 21)` on macOS) — enforced by the build.
 - **Docker** — for the local stack (`docker compose up`) and the Testcontainers integration tests.
-- **`ANTHROPIC_API_KEY`** — only for *live* orchestrator scenario runs (the automated tests use a
-  fake LLM and need no key/network).
+- **An LLM provider key** — only for *live* orchestrator scenario runs: `ANTHROPIC_API_KEY`,
+  `OPENAI_API_KEY`, or `OPENROUTER_API_KEY` to match `LLM_PROVIDER` (set via `orchestrator-service/.env`
+  — copy `.env.example`). Automated tests use a fake LLM and need no key/network.
 
 ## Tech stack (shortener-service)
 
@@ -56,12 +57,15 @@ human approval at the release join). Three scenarios are wired:
 
 ```bash
 cd orchestrator-service
-export ANTHROPIC_API_KEY=sk-ant-...
+cp .env.example .env   # set LLM_PROVIDER + the matching <PROVIDER>_API_KEY (./run loads .env)
 
 ./run greenfield     # build the create + redirect core
 ./run brownfield     # add the Redis cache (design must reason about the existing codebase)
 ./run ambiguous      # "add analytics" — requirements must surface ambiguities + assumptions
 ```
+
+Keys live in env vars only (loaded from the gitignored `.env`, or exported in your shell) — never in
+`application.yml`. `.env.example` lists what each provider needs.
 
 Each run writes its deliverables to **`orchestrator-service/docs/scenarios/<name>/`**:
 

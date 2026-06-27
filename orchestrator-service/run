@@ -5,8 +5,9 @@
 #
 #   ./run <greenfield|brownfield|ambiguous>
 #
-# Requires JDK 21 (the build enforces it) and ANTHROPIC_API_KEY in the environment (the LLM
-# stages call the Anthropic API). release-readiness pauses for approval on stdin.
+# Requires JDK 21 (the build enforces it) and the selected provider's API key — set it in the
+# environment or in a local .env (copy .env.example -> .env; ./run loads it automatically).
+# release-readiness pauses for approval on stdin.
 set -euo pipefail
 
 usage() {
@@ -22,8 +23,13 @@ esac
 
 cd "$(dirname "$0")"
 
-if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
-  echo "warning: ANTHROPIC_API_KEY is not set — the LLM stages will fail fast." >&2
+# Load local config/secrets if present. Spring Boot does not read .env natively, so we export these
+# into the environment for the child process. Copy .env.example -> .env to get started.
+if [ -f .env ]; then
+  set -a
+  # shellcheck source=/dev/null
+  . ./.env
+  set +a
 fi
 
 exec mvn -q spring-boot:run -Dspring-boot.run.arguments="$SCENARIO"
