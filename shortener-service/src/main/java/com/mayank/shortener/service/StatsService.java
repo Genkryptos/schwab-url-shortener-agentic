@@ -6,12 +6,11 @@ import com.mayank.shortener.repository.UrlEntity;
 import com.mayank.shortener.repository.UrlRepository;
 import com.mayank.shortener.web.ReferrerCount;
 import com.mayank.shortener.web.StatsResponse;
+import java.time.Instant;
+import java.util.List;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.time.Instant;
-import java.util.List;
 
 /**
  * Read-side for click analytics. Aggregates the running counter (on {@code url})

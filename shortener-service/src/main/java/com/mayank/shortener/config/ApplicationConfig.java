@@ -7,6 +7,7 @@ import com.mayank.shortener.domain.Base62ShortCodeGenerator;
 import com.mayank.shortener.domain.ShortCodeGenerator;
 import com.mayank.shortener.domain.SsrfGuard;
 import com.mayank.shortener.domain.UrlValidator;
+import java.time.Clock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -14,8 +15,6 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.core.StringRedisTemplate;
-
-import java.time.Clock;
 
 /**
  * Wires the pure domain collaborators (which carry no Spring annotations) into

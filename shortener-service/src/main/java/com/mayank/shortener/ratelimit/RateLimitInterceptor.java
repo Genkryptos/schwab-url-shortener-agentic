@@ -1,6 +1,8 @@
 package com.mayank.shortener.ratelimit;
 
 import io.github.bucket4j.ConsumptionProbe;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpMethod;
@@ -24,9 +26,12 @@ import org.springframework.web.servlet.HandlerInterceptor;
 public class RateLimitInterceptor implements HandlerInterceptor {
 
     private final RateLimiter rateLimiter;
+    private final Counter rejectedCounter;
 
-    public RateLimitInterceptor(RateLimiter rateLimiter) {
+    public RateLimitInterceptor(RateLimiter rateLimiter, MeterRegistry meterRegistry) {
         this.rateLimiter = rateLimiter;
+        // Pre-register so the metric is visible (at 0) before the first rejection.
+        this.rejectedCounter = meterRegistry.counter("shortener.ratelimit.rejected");
     }
 
     @Override
@@ -38,6 +43,7 @@ public class RateLimitInterceptor implements HandlerInterceptor {
         if (probe.isConsumed()) {
             return true;
         }
+        rejectedCounter.increment();
         long retryAfterSeconds = Math.max(1L,
                 (long) Math.ceil(probe.getNanosToWaitForRefill() / 1_000_000_000.0));
         throw new RateLimitExceededException(retryAfterSeconds);

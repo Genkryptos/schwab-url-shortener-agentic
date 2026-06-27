@@ -1,8 +1,8 @@
 package com.mayank.shortener.domain;
 
-import org.junit.jupiter.api.Test;
-
 import static org.assertj.core.api.Assertions.assertThat;
+
+import org.junit.jupiter.api.Test;
 
 /**
  * The alias-conflict path: a custom alias bypasses generation, so a clash is not

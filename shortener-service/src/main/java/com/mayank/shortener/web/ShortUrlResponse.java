@@ -1,7 +1,6 @@
 package com.mayank.shortener.web;
 
 import com.mayank.shortener.domain.Url;
-
 import java.time.Instant;
 
 /**

@@ -13,14 +13,16 @@ import com.mayank.shortener.domain.UrlValidator;
 import com.mayank.shortener.repository.UrlEntity;
 import com.mayank.shortener.repository.UrlRepository;
 import com.mayank.shortener.repository.UrlWriter;
-import org.springframework.dao.DataIntegrityViolationException;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Use cases for shortening and resolving URLs.
@@ -68,21 +70,42 @@ public class ShortenService {
     private final Duration maxCacheTtl;
     private final Clock clock;
 
+    private final MeterRegistry meterRegistry;
+    private final Timer redirectTimer;
+    private final Counter cacheHits;
+    private final Counter cacheMisses;
+
     public ShortenService(UrlRepository repository,
                           UrlWriter writer,
                           UrlValidator urlValidator,
                           RedirectCache redirectCache,
                           ShortenerProperties properties,
-                          Clock clock) {
+                          Clock clock,
+                          MeterRegistry meterRegistry) {
         this.repository = repository;
         this.writer = writer;
         this.urlValidator = urlValidator;
         this.redirectCache = redirectCache;
         this.maxCacheTtl = properties.cache().ttl();
         this.clock = clock;
+        this.meterRegistry = meterRegistry;
+        this.redirectTimer = Timer.builder("shortener.redirect.latency")
+                .description("Latency of resolving a short code for redirect")
+                .publishPercentiles(0.5, 0.95, 0.99)
+                .register(meterRegistry);
+        this.cacheHits = meterRegistry.counter("shortener.cache.redirect", "result", "hit");
+        this.cacheMisses = meterRegistry.counter("shortener.cache.redirect", "result", "miss");
     }
 
     public CreateShortUrlResult create(CreateShortUrlCommand command) {
+        CreateShortUrlResult result = doCreate(command); // throws before counting on validation/SSRF
+        // Note: avoid a ".created" suffix — Prometheus reserves "_created" for counters.
+        meterRegistry.counter("shortener.shorten.requests", "outcome",
+                result.created() ? "created" : "existing").increment();
+        return result;
+    }
+
+    private CreateShortUrlResult doCreate(CreateShortUrlCommand command) {
         UrlValidator.ValidatedUrl validated = urlValidator.validate(command.url());
         String normalized = validated.normalized();
         String urlHash = UrlHashes.sha256Hex(normalized);
@@ -111,10 +134,16 @@ public class ShortenService {
      * @throws ShortCodeGoneException     if it is expired or deactivated (→ 410)
      */
     public String resolveTarget(String code) {
+        return redirectTimer.record(() -> doResolveTarget(code));
+    }
+
+    private String doResolveTarget(String code) {
         Optional<String> cached = redirectCache.lookup(code);
         if (cached.isPresent()) {
+            cacheHits.increment();
             return cached.get();
         }
+        cacheMisses.increment();
         Url url = loadValid(code); // DB read; throws 404/410
         Instant now = clock.instant();
         redirectCache.store(code, url.originalUrl(), cacheTtl(url, now));

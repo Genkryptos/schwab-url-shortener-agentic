@@ -13,20 +13,42 @@ A URL shortener built under a governed, agentic SDLC.
 ## Tech stack (shortener-service)
 
 Java 21 · Spring Boot 3 · Maven · PostgreSQL 16 · Redis 7 · Flyway · Bucket4j ·
-Micrometer/Prometheus · springdoc-openapi · Testcontainers.
+Micrometer/Prometheus · springdoc-openapi · Testcontainers · Spotless · SpotBugs.
+
+> **Build with JDK 21.** It is the project's target, and the static-analysis
+> toolchain (SpotBugs/ASM) cannot yet read newer JDK runtime class files. The
+> build enforces this and fails fast on the wrong JDK. Tests need Docker
+> (Testcontainers).
 
 ## Quick start
 
 ```bash
-# Build
-mvn -pl shortener-service compile
+export JAVA_HOME=$(/usr/libexec/java_home -v 21)   # macOS
+
+# Full build: unit + integration tests + static analysis
+mvn -pl shortener-service verify
 
 # Run the full stack (postgres + redis + service)
 docker compose up --build
 
-# Health (both deps wired)
+# Health, metrics, and API docs
 curl localhost:8080/actuator/health
+curl localhost:8080/actuator/prometheus | grep shortener_
+open  localhost:8080/swagger-ui.html
 ```
+
+## Observability & quality
+
+- **OpenAPI / Swagger UI** at `/swagger-ui.html` (spec at `/v3/api-docs`); every
+  endpoint carries request/response examples and the shared error schema.
+- **Metrics** at `/actuator/prometheus`: `shortener_shorten_requests_total`
+  (create rate), `shortener_redirect_latency_seconds` (with percentiles),
+  `shortener_cache_redirect_total` (hit/miss → ratio), and
+  `shortener_ratelimit_rejected_total`.
+- **Structured JSON logs** (logback + logstash encoder) with a correlation id on
+  every request log line (MDC) and returned as the `X-Correlation-Id` header.
+- **`mvn verify` gates the build**: Spotless (format/hygiene) and SpotBugs
+  (static analysis) both fail the build on violation.
 
 ## API
 
