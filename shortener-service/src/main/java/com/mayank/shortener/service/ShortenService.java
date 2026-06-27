@@ -10,6 +10,7 @@ import com.mayank.shortener.domain.ShortCodeNotFoundException;
 import com.mayank.shortener.domain.Url;
 import com.mayank.shortener.domain.UrlHashes;
 import com.mayank.shortener.domain.UrlValidator;
+import com.mayank.shortener.repository.ClickEventRepository;
 import com.mayank.shortener.repository.UrlEntity;
 import com.mayank.shortener.repository.UrlRepository;
 import com.mayank.shortener.repository.UrlWriter;
@@ -62,6 +63,7 @@ import java.util.Optional;
 public class ShortenService {
 
     private final UrlRepository repository;
+    private final ClickEventRepository clickEventRepository;
     private final UrlWriter writer;
     private final UrlValidator urlValidator;
     private final RedirectCache redirectCache;
@@ -69,12 +71,14 @@ public class ShortenService {
     private final Clock clock;
 
     public ShortenService(UrlRepository repository,
+                          ClickEventRepository clickEventRepository,
                           UrlWriter writer,
                           UrlValidator urlValidator,
                           RedirectCache redirectCache,
                           ShortenerProperties properties,
                           Clock clock) {
         this.repository = repository;
+        this.clickEventRepository = clickEventRepository;
         this.writer = writer;
         this.urlValidator = urlValidator;
         this.redirectCache = redirectCache;
@@ -129,6 +133,7 @@ public class ShortenService {
      */
     @Transactional
     public void delete(String code) {
+        clickEventRepository.deleteByShortCode(code); // no FK cascade — clean up explicitly
         repository.deleteByShortCode(code);
         redirectCache.evict(code);
     }

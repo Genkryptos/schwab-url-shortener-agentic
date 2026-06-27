@@ -11,9 +11,12 @@ import java.time.Duration;
  * @param baseUrl      public base URL used to build the returned short link
  *                     (e.g. {@code https://sho.rt}); the code is appended as {@code /code}.
  * @param cache        redirect-cache settings (see {@link Cache})
+ * @param analytics    click-analytics settings (see {@link Analytics})
  */
 @ConfigurationProperties(prefix = "shortener")
-public record ShortenerProperties(String baseUrl, @DefaultValue Cache cache) {
+public record ShortenerProperties(String baseUrl,
+                                  @DefaultValue Cache cache,
+                                  @DefaultValue Analytics analytics) {
 
     public ShortenerProperties {
         if (baseUrl == null || baseUrl.isBlank()) {
@@ -36,5 +39,14 @@ public record ShortenerProperties(String baseUrl, @DefaultValue Cache cache) {
      */
     public record Cache(@DefaultValue("true") boolean enabled,
                         @DefaultValue("1h") Duration ttl) {
+    }
+
+    /**
+     * Click-analytics settings.
+     *
+     * @param queueCapacity bounded capacity of the in-app click queue; when full,
+     *                      incoming events are dropped (reject policy)
+     */
+    public record Analytics(@DefaultValue("10000") int queueCapacity) {
     }
 }

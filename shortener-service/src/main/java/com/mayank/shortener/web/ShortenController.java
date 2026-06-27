@@ -1,5 +1,6 @@
 package com.mayank.shortener.web;
 
+import com.mayank.shortener.analytics.ClickAnalyticsRecorder;
 import com.mayank.shortener.config.ShortenerProperties;
 import com.mayank.shortener.service.CreateShortUrlCommand;
 import com.mayank.shortener.service.CreateShortUrlResult;
@@ -12,6 +13,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -24,10 +26,14 @@ public class ShortenController {
 
     private final ShortenService shortenService;
     private final ShortenerProperties properties;
+    private final ClickAnalyticsRecorder clickAnalyticsRecorder;
 
-    public ShortenController(ShortenService shortenService, ShortenerProperties properties) {
+    public ShortenController(ShortenService shortenService,
+                            ShortenerProperties properties,
+                            ClickAnalyticsRecorder clickAnalyticsRecorder) {
         this.shortenService = shortenService;
         this.properties = properties;
+        this.clickAnalyticsRecorder = clickAnalyticsRecorder;
     }
 
     /** Create (or idempotently return) a short URL. 201 when created, 200 when it already existed. */
@@ -46,8 +52,12 @@ public class ShortenController {
      * doesn't shadow other routes (e.g. {@code /api/...}, {@code /actuator/...}).
      */
     @GetMapping("/{code:[0-9A-Za-z_-]{1,16}}")
-    public ResponseEntity<Void> redirect(@PathVariable String code) {
+    public ResponseEntity<Void> redirect(
+            @PathVariable String code,
+            @RequestHeader(value = HttpHeaders.REFERER, required = false) String referer) {
         String target = shortenService.resolveTarget(code);
+        // Record the click off the critical path — non-blocking, never fails the redirect.
+        clickAnalyticsRecorder.record(code, referer);
         // Set Location verbatim — the stored URL is already validated/normalized.
         return ResponseEntity.status(HttpStatus.FOUND)
                 .header(HttpHeaders.LOCATION, target)

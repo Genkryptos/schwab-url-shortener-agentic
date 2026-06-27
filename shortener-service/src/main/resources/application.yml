@@ -55,6 +55,10 @@ shortener:
     enabled: ${SHORTENER_CACHE_ENABLED:true}
     # Max time a code→URL mapping is cached; effective TTL is min(this, time-to-expiry).
     ttl: ${SHORTENER_CACHE_TTL:1h}
+  analytics:
+    # Bounded in-app click queue. When full, new click events are dropped (reject
+    # policy) — the redirect is never blocked. In-flight events are lost on crash.
+    queue-capacity: ${SHORTENER_ANALYTICS_QUEUE_CAPACITY:10000}
 
 springdoc:
   swagger-ui:

@@ -1,6 +1,7 @@
 package com.mayank.shortener.repository;
 
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -38,4 +39,12 @@ public interface UrlRepository extends JpaRepository<UrlEntity, Long> {
 
     /** Delete the row for a short code, if any. @return number of rows removed. */
     long deleteByShortCode(String shortCode);
+
+    /**
+     * Atomically bump the click counter for a code. @return rows affected (0 if
+     * the code no longer exists, e.g. deleted between redirect and async write).
+     */
+    @Modifying
+    @Query("update UrlEntity u set u.clickCount = u.clickCount + 1 where u.shortCode = :code")
+    int incrementClickCount(@Param("code") String code);
 }
