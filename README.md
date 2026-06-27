@@ -1,14 +1,24 @@
 # schwab-url-shortener-agentic
 
-A URL shortener built under a governed, agentic SDLC.
+A URL shortener (**the product**) plus a **governed agentic SDLC engine** that plans and drives its
+delivery. Two parts: `shortener-service` is what ships; `orchestrator-service` is a typed-DAG
+workflow engine that runs SDLC stages under explicit governance (gates, retries, rollback, policy,
+human approval) with a reconstructable audit trail and reliability metrics.
 
 ## Modules
 
 | Module | Purpose |
 | ------ | ------- |
-| `shortener-service` | The product: a Spring Boot 3 / Java 21 URL shortener (web · service · domain · repository · config). |
-| `orchestrator-service` | The governed agentic SDLC engine (CLI) that plans and drives delivery. _(planned)_ |
-| `docs/` | Design docs. Start with [docs/architecture.md](docs/architecture.md). Scenarios and summaries _(planned)_. |
+| `shortener-service` | The product: a Spring Boot 3 / Java 21 URL shortener (web · service · domain · repository · cache · analytics · ratelimit · config). |
+| `orchestrator-service` | The governed agentic SDLC engine (CLI) that plans and drives delivery. See [its README](orchestrator-service/README.md). |
+| `docs/` | [architecture.md](docs/architecture.md) (both parts + the requirement-4 mapping table) and [final-summary.md](docs/final-summary.md). |
+
+## Prerequisites
+
+- **JDK 21** (`export JAVA_HOME=$(/usr/libexec/java_home -v 21)` on macOS) — enforced by the build.
+- **Docker** — for the local stack (`docker compose up`) and the Testcontainers integration tests.
+- **`ANTHROPIC_API_KEY`** — only for *live* orchestrator scenario runs (the automated tests use a
+  fake LLM and need no key/network).
 
 ## Tech stack (shortener-service)
 
@@ -26,7 +36,8 @@ Micrometer/Prometheus · springdoc-openapi · Testcontainers · Spotless · Spot
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)   # macOS
 
 # Full build: unit + integration tests + static analysis
-mvn -pl shortener-service verify
+# (modules are independent — no root aggregator pom — so build each by its own pom)
+mvn -f shortener-service/pom.xml verify
 
 # Run the full stack (postgres + redis + service)
 docker compose up --build
@@ -36,6 +47,34 @@ curl localhost:8080/actuator/health
 curl localhost:8080/actuator/prometheus | grep shortener_
 open  localhost:8080/swagger-ui.html
 ```
+
+## Orchestrator: governed SDLC scenarios
+
+The `orchestrator-service` runs the SDLC as a governed DAG
+(`requirements → design → implementation → (testing ∥ documentation) → release-readiness`, with
+human approval at the release join). Three scenarios are wired:
+
+```bash
+cd orchestrator-service
+export ANTHROPIC_API_KEY=sk-ant-...
+
+./run greenfield     # build the create + redirect core
+./run brownfield     # add the Redis cache (design must reason about the existing codebase)
+./run ambiguous      # "add analytics" — requirements must surface ambiguities + assumptions
+```
+
+Each run writes its deliverables to **`orchestrator-service/docs/scenarios/<name>/`**:
+
+- `artifacts/<key>.md` — one file per produced artifact (requirements, design, implementation,
+  test report, documentation, release decision).
+- `audit-trace.txt` — the reconstructable, timestamped event log (every gate, retry, approval,
+  rollback, policy result).
+- `metrics.txt` — the reliability summary (success rate, retries, rollbacks, MTTR, latency).
+
+Build/test the engine with `mvn -f orchestrator-service/pom.xml verify` (JDK 21; Docker for the Redis IT).
+Architecture and the **requirement-4 capability → code mapping table** are in
+[docs/architecture.md](docs/architecture.md) Part 2; rationale and limitations in
+[docs/final-summary.md](docs/final-summary.md).
 
 ## Observability & quality
 
@@ -104,10 +143,11 @@ Config: `shortener.rate-limit.{enabled,capacity,period}`.
 
 ## Status
 
-Active development. `shortener-service` implements shorten, redirect (with a
-resilient Redis cache), and async click analytics. See the commit history and
-[docs/architecture.md](docs/architecture.md) for delivery phases. The
-`orchestrator-service` is not yet started.
+`shortener-service` implements shorten, redirect (with a resilient Redis cache), async click
+analytics, rate limiting, and observability. `orchestrator-service` implements the governed engine
+(typed DAG, gates, retries, fallback, rollback, safe-stop, policy, human approval), LLM-backed stages
+behind a port, audit observability + reliability metrics, dynamic re-planning, and the three runnable
+scenarios. See [docs/architecture.md](docs/architecture.md) and [docs/final-summary.md](docs/final-summary.md).
 
 ## License
 

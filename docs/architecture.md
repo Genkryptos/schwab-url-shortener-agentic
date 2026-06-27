@@ -1,8 +1,15 @@
-# Architecture — `shortener-service`
+# Architecture — `schwab-url-shortener-agentic`
+
+Two parts. **Part 1** is the product (`shortener-service`). **Part 2** is the governed
+agentic SDLC engine (`orchestrator-service`) that plans and drives delivery of it, and
+carries the requirement-4 capability → code mapping table. This document tracks the code as
+it stands; sections marked _(pending)_ describe intended work that has not landed yet.
+
+---
+
+# Part 1 — Product: `shortener-service`
 
 A study guide to how the URL shortener is built and, more importantly, **why**.
-This document tracks the code as it stands; sections marked _(pending)_ describe
-intended work that has not landed yet.
 
 > TL;DR — A Spring Boot 3 / Java 21 service with a deliberately **pure domain**, a
 > **database-owned schema** the app validates itself against at startup, and
@@ -54,8 +61,8 @@ domain-shaped ports. The **domain depends on nothing** framework-related.
 | Module | Status | Purpose |
 | ------ | ------ | ------- |
 | `shortener-service` | **active** | The product: Spring Boot 3 / Java 21 URL shortener. |
-| `orchestrator-service` | _(pending)_ | The governed agentic SDLC engine (CLI) that plans and drives delivery. |
-| `docs/` | active | This document and future ADRs/scenarios. |
+| `orchestrator-service` | **active** | The governed agentic SDLC engine (CLI) that plans and drives delivery — see Part 2. |
+| `docs/` | active | This document, scenario outputs under `orchestrator-service/docs/scenarios/`, and `final-summary.md`. |
 
 ---
 
@@ -362,7 +369,7 @@ healthchecks; the service `depends_on` both `service_healthy`. Multi-stage
 
 ```bash
 export JAVA_HOME=$(/usr/libexec/java_home -v 21)
-mvn -pl shortener-service verify      # tests + static analysis (needs Docker)
+mvn -f shortener-service/pom.xml verify   # tests + static analysis (needs Docker)
 docker compose up --build
 curl localhost:8080/actuator/health
 ```
@@ -400,8 +407,8 @@ JSON logging + correlation id; Spotless + SpotBugs gating `mvn verify`.
 
 **Pending** — shared-store rate limiting + durable analytics log (Kafka) **at
 multi-instance scale** (seams in place, deliberately not built now);
-authentication/authorization (e.g. for delete); the `orchestrator-service` and
-delivery scenarios.
+authentication/authorization (e.g. for delete). The `orchestrator-service` and
+delivery scenarios are **built** — see Part 2.
 
 > **No Kafka yet — the threshold.** Single Postgres + Redis + in-app async is
 > right at current scale. Introduce a durable log (Kafka) when going
@@ -433,3 +440,121 @@ delivery scenarios.
 | UTC everywhere | §6 |
 | Build on JDK 21; Spotless + SpotBugs gate verify | §13; `pom.xml` |
 | Pin Docker API version for tests | §14; `pom.xml` property comment |
+
+---
+
+# Part 2 — Orchestration: `orchestrator-service`
+
+A generic, governed **workflow execution engine** that coordinates the SDLC over the
+shortener. The design priority is **bounded autonomy**: stages execute automatically, but
+governance (gates, retries, rollback, policy, human approval) is explicit, and every
+transition is recorded in an append-only audit trail from which metrics are derived.
+
+> All paths below are under `orchestrator-service/src/main/java/com/mayank/orchestrator/`.
+> The module README ([orchestrator-service/README.md](../orchestrator-service/README.md))
+> has the operational view; this section is the architecture + the req-4 mapping table.
+
+## P2.1 Components & boundaries
+
+Dependencies point inward; the **engine core has zero Spring imports** (verified by grep over
+`engine/`). Spring lives only in `infrastructure/`, `config/`, `workflow/`, and the entrypoint.
+
+```
+infrastructure  (Spring · Redis · HTTP · stdin)   AnthropicLlmClient, RedisStateStore, ConsoleApprovalProvider
+      │  depends on
+workflow / stages / execution                     ScenarioCatalog, ScenarioRunner, LlmArtifactStage, WorkflowEngine
+      │
+governance / policy / graph / observability       gates, RetryPolicy, Fallback, PolicyEngine, DependencyGraph, WorkflowMetrics
+      │
+domain  (no framework)                            Stage, WorkflowContext, DecisionLog, StageResult
+```
+
+Ports keep infrastructure out of the core: `StateStore` (→ `InMemoryStateStore` /
+`RedisStateStore`), `LlmClient` (→ `AnthropicLlmClient` / fakes), `ApprovalProvider`
+(→ `ConsoleApprovalProvider` / injected lambdas).
+
+## P2.2 Orchestration model
+
+A workflow is a `DependencyGraph` of `Stage`s. The graph validates acyclicity at construction
+(Kahn's algorithm) and groups stages into **waves** — each wave is a set with no intra-wave
+dependency, i.e. the parallelizable frontier. `WorkflowEngine` drives the graph wave by wave;
+a single shared private `execute(active, …)` method backs both a full `run` and a
+`replan` (which passes only the stale subset as `active`).
+
+## P2.3 Control flow (per stage)
+
+```
+for each wave (filtered to the active set):
+  safe-stop?  ─yes─▶ log SAFE_STOPPED, persist, return
+  wave size 1 ──▶ entry gate ─blocked─▶ skip
+                  policy      ─violation─▶ rollback, fail
+                  approval?   ─reject──▶ safe-stop
+                  ENTERED ▶ execute (retry on RetryableException ▶ fallback)
+                          ▶ Success ▶ exit gate ─reject─▶ compensate + rollback, fail
+                                                 accept  ▶ COMPLETED, persist
+                          ▶ Failure ▶ compensate + rollback, fail
+  wave size >1 ──▶ run branches on virtual threads, join, merge deterministically;
+                   any branch failure ▶ rollback the wave + all prior completed
+```
+
+State (`WorkflowContext` + `DecisionLog`) is persisted to the `StateStore` at every wave
+boundary, so a run survives restart and is reconstructable.
+
+## The SDLC DAG (text diagram)
+
+```
+requirements ─▶ design ─▶ implementation ─┬─▶ testing ───────┐
+                                          └─▶ documentation ──┴─▶ release-readiness
+                                              (run concurrently)     (JOIN; human approval)
+```
+
+`testing ∥ documentation` is the one parallel wave; `release-readiness` is the join and the
+sole human-approval gate. Built by `workflow/SdlcWorkflow` (the `run-sdlc` demo) and, with
+scenario-specific validators, by `workflow/ScenarioCatalog` (greenfield/brownfield/ambiguous).
+
+## Key decisions & rationale
+
+- **Engine core is framework-free.** The orchestration logic is plain Java, unit-tested with
+  fake stages in milliseconds; Spring is a wiring detail at the edges.
+- **Metrics derive from the audit log, never parallel counters.** `WorkflowMetrics.from(log)`
+  is a pure function — no engine-side bookkeeping that can drift from the trail.
+- **Approval only on sequential waves.** Concurrent human approval over one channel is
+  unsound, so an approval gate inside a parallel wave fails fast (misconfiguration).
+- **Compensation failures are recorded, not swallowed** (`COMPENSATION_FAILED`); rollback is
+  best-effort and continues past a throwing stage.
+- **Re-plan reuses the run driver**, filtered to the stale set — no second execution path to
+  keep in sync.
+- **No Kafka / queue.** A CLI run drives one workflow; in-app async + per-wave persistence is
+  right at this scale (see Part 1 §15 and `final-summary.md` for the threshold).
+
+## Requirement-4 capability → code (the mapping table)
+
+Every capability points at the concrete class/mechanism and the test that proves it.
+
+| Capability | Implemented by | Proven by |
+| ---------- | -------------- | --------- |
+| **Dependency graph** (typed DAG, cycle rejection, deterministic order) | `engine/graph/DependencyGraph` (Kahn waves), `CyclicDependencyException`, `UnknownStageException` | `DependencyGraphTest` |
+| **Entry / exit gates** | `engine/domain/EntryGate`, `engine/domain/ExitGate`; enforced in `WorkflowEngine.execute` | `WorkflowEngineTest` (entry skip, exit reject) |
+| **Parallel + safe synchronization** | `WorkflowEngine.runParallelWave` (virtual threads, `CompletableFuture.allOf`, deterministic alphabetical context merge) over `DependencyGraph.waves()` | `SdlcWorkflowTest` (CyclicBarrier concurrency proof, join, no-deadlock) |
+| **Context + decision lineage** | `engine/domain/WorkflowContext` (append-only `lineage`), `engine/domain/DecisionLog` + `DecisionEvent` | `WorkflowContextLineageTest`, `RedisStateStoreIT` (restart round-trip) |
+| **Human approval (CLI)** | `engine/governance/ApprovalGate` · `ApprovalProvider` · `ApprovalDecision`; `infrastructure/approval/ConsoleApprovalProvider` | `ApprovalGateTest` (approve/reject/audited) |
+| **Bounded retries (exp. backoff)** | `engine/governance/RetryPolicy` · `RetryableException` · `Sleeper`; `WorkflowEngine.executeWithRetry` | `RetryFallbackTest` |
+| **Fallback** | `engine/governance/Fallback`; invoked on retry exhaustion in `executeWithRetry` | `RetryFallbackTest` |
+| **Rollback (reverse, idempotent)** | `WorkflowEngine.rollback` / `triggerCompensation`; `Stage.compensate` | `RollbackTest` (reverse order, idempotent, compensate-throws audited) |
+| **Safe-stop** | `engine/governance/StopSignal`; checked per wave in `WorkflowEngine.execute` | `SafeStopTest` (state preserved, distinct from failure) |
+| **Policy guardrails** | `engine/policy/PolicyEngine` · `PolicyRule` · `PolicyVerdict`; rules `NoSecretInContextRule`, `ArtifactPathAllowlistRule`, `ArtifactContentLintRule` | `PolicyEngineTest` |
+| **Audit observability** | `engine/domain/DecisionLog` (17 event types) + `engine/observability/AuditReport`; persisted via `StateStore` / `RedisStateStore` | `AuditReportTest`, `RedisStateStoreIT` |
+| **Reliability metrics** | `engine/observability/WorkflowMetrics` (pure fn of the log); `WorkflowResult.metrics()` | `WorkflowMetricsTest` (counts reconcile, exact MTTR/latency) |
+| **Dynamic re-planning** | `WorkflowEngine.replan`; `engine/execution/StalenessDetector`; `DependencyGraph.transitiveDependents` | `ReplanTest`, `StalenessDetectorTest` |
+
+Supporting: LLM port `engine/llm/LlmClient` → `infrastructure/llm/AnthropicLlmClient`
+(env-only key, no key/body in logs — `AnthropicLlmClientTest`); stages `LlmArtifactStage`,
+`LlmTestingStage`, `LlmDocumentationStage`; scenarios `workflow/ScenarioCatalog` +
+`ScenarioRunner` (`ScenarioCatalogTest`, `ScenarioRunnerTest`).
+
+## Build & test (Part 2)
+
+`mvn verify` (JDK 21, Docker for the Redis IT) runs the pyramid: many fast core unit tests
+(fake stages, no Spring), a `RedisStateStoreIT` (real Redis, Testcontainers), and an
+in-process HTTP-mock test for the LLM transport. Spotless + SpotBugs gate the build. See the
+module README for `./run <scenario>` and where artifacts/audit/metrics land.
