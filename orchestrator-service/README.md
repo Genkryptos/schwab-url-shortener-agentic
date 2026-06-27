@@ -123,7 +123,7 @@ Three runnable workflows drive the shortener through the governed DAG, each emit
 set + audit trace + metrics under `docs/scenarios/<name>/`:
 
 ```bash
-cp .env.example .env     # then edit .env: set LLM_PROVIDER + the matching <PROVIDER>_API_KEY
+cp -n .env.example .env     # then edit .env: set LLM_PROVIDER + the matching <PROVIDER>_API_KEY
 ./run greenfield         # build the create + redirect core
 ./run brownfield         # add the Redis cache
 ./run ambiguous          # "add analytics" — a deliberately under-specified request
@@ -226,7 +226,7 @@ Without the `run-sdlc` argument the app starts, initializes the engine, and exit
 **Via Docker** (one-shot, shares the stack's Redis — from the repo root):
 
 ```bash
-cp orchestrator-service/.env.example orchestrator-service/.env   # LLM_PROVIDER + the key
+cp -n orchestrator-service/.env.example orchestrator-service/.env   # LLM_PROVIDER + the key
 docker compose up -d redis
 docker compose --profile orchestrator run --rm orchestrator greenfield
 ```

@@ -42,7 +42,7 @@ mvn -f shortener-service/pom.xml verify
 
 # Run the full stack (postgres + redis + service)
 # If a local Postgres already owns :5432, set a different host port first:
-#   cp .env.example .env   # then edit POSTGRES_HOST_PORT (Compose auto-reads root .env)
+#   cp -n .env.example .env   # then edit POSTGRES_HOST_PORT (Compose auto-reads root .env)
 docker compose up --build
 
 # Health, metrics, and API docs
@@ -59,7 +59,7 @@ human approval at the release join). Three scenarios are wired:
 
 ```bash
 cd orchestrator-service
-cp .env.example .env   # set LLM_PROVIDER + the matching <PROVIDER>_API_KEY (./run loads .env)
+cp -n .env.example .env   # set LLM_PROVIDER + the matching <PROVIDER>_API_KEY (./run loads .env)
 
 ./run greenfield     # build the create + redirect core
 ./run brownfield     # add the Redis cache (design must reason about the existing codebase)
@@ -83,7 +83,7 @@ The orchestrator is a CLI, so it runs as a **profiled one-shot** service — `do
 **not** start it. Bring up the stack, then run a scenario in a container that shares the same Redis:
 
 ```bash
-cp orchestrator-service/.env.example orchestrator-service/.env   # set LLM_PROVIDER + the key
+cp -n orchestrator-service/.env.example orchestrator-service/.env   # set LLM_PROVIDER + the key
 docker compose up -d redis                                       # (or the full stack)
 docker compose --profile orchestrator run --rm orchestrator greenfield
 ```
