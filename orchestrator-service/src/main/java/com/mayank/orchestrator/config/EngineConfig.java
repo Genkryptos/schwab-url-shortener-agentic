@@ -20,7 +20,9 @@ public class EngineConfig {
     public PolicyEngine policyEngine() {
         return new PolicyEngine(List.of(
                 new NoSecretInContextRule(),
-                new ArtifactPathAllowlistRule(Set.of("/app", "/var/releases", "/tmp/orchestrator")),
+                // Artifacts may only be written under docs/scenarios/** — matches what the LLM
+                // stages declare as artifact.path and what ScenarioRunner is permitted to write.
+                new ArtifactPathAllowlistRule(Set.of("docs/scenarios")),
                 new ArtifactContentLintRule()));
     }
 

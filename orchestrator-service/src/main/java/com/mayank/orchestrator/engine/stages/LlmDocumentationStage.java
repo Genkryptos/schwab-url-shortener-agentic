@@ -8,6 +8,8 @@ import com.mayank.orchestrator.engine.governance.RetryPolicy;
 import com.mayank.orchestrator.engine.governance.RetryableException;
 import com.mayank.orchestrator.engine.llm.LlmClient;
 import com.mayank.orchestrator.engine.llm.LlmRequest;
+import com.mayank.orchestrator.engine.policy.rules.ArtifactContentLintRule;
+import com.mayank.orchestrator.engine.policy.rules.ArtifactPathAllowlistRule;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -80,6 +82,12 @@ public final class LlmDocumentationStage implements Stage {
                     "Documentation missing endpoint references");
         }
 
-        return new StageResult.Success(Map.of("documentation.artifact", artifact));
+        // Also publish under the policy-contract keys so the content lint + path allowlist fire
+        // on the real artifact before the next stage executes.
+        return new StageResult.Success(Map.of(
+                "documentation.artifact", artifact,
+                ArtifactContentLintRule.CONTEXT_KEY, artifact,
+                ArtifactPathAllowlistRule.CONTEXT_KEY,
+                "docs/scenarios/artifacts/documentation.artifact.md"));
     }
 }

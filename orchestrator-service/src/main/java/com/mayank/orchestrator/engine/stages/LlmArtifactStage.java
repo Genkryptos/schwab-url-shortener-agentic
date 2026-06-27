@@ -8,6 +8,8 @@ import com.mayank.orchestrator.engine.governance.RetryPolicy;
 import com.mayank.orchestrator.engine.governance.RetryableException;
 import com.mayank.orchestrator.engine.llm.LlmClient;
 import com.mayank.orchestrator.engine.llm.LlmRequest;
+import com.mayank.orchestrator.engine.policy.rules.ArtifactContentLintRule;
+import com.mayank.orchestrator.engine.policy.rules.ArtifactPathAllowlistRule;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -87,6 +89,13 @@ public final class LlmArtifactStage implements Stage {
         if (failure.isPresent()) {
             throw new RetryableException(failure.get());
         }
-        return new StageResult.Success(Map.of(outputKey, artifact));
+        // Publish the artifact under its own key AND under the policy-contract keys, so the
+        // pre-execution policy phase (content lint + path allowlist) evaluates the REAL artifact
+        // before any downstream stage runs.
+        return new StageResult.Success(Map.of(
+                outputKey, artifact,
+                ArtifactContentLintRule.CONTEXT_KEY, artifact,
+                ArtifactPathAllowlistRule.CONTEXT_KEY,
+                "docs/scenarios/artifacts/" + outputKey + ".md"));
     }
 }

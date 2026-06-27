@@ -31,19 +31,20 @@ public final class ArtifactPathAllowlistRule implements PolicyRule {
         return "ArtifactPathAllowlist";
     }
 
+    /** True if {@code path} sits under one of the allow-listed prefixes. Reused by file-write guards. */
+    public boolean allows(String path) {
+        return allowedPrefixes.stream().anyMatch(path::startsWith);
+    }
+
     @Override
     public PolicyVerdict evaluate(WorkflowContext ctx, Stage stage) {
         return ctx.get(CONTEXT_KEY)
                 .map(v -> String.valueOf(v))
-                .map(path -> {
-                    boolean allowed = allowedPrefixes.stream().anyMatch(path::startsWith);
-                    return allowed
-                            ? PolicyVerdict.pass()
-                            : PolicyVerdict.violation(name(),
-                                    "artifact path '" + path
-                                            + "' is outside the allowlisted prefixes "
-                                            + allowedPrefixes);
-                })
+                .map(path -> allows(path)
+                        ? PolicyVerdict.pass()
+                        : PolicyVerdict.violation(name(),
+                                "artifact path '" + path
+                                        + "' is outside the allowlisted prefixes " + allowedPrefixes))
                 .orElse(PolicyVerdict.pass());
     }
 }

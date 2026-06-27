@@ -11,12 +11,16 @@ import com.mayank.orchestrator.engine.execution.WorkflowResult;
 import com.mayank.orchestrator.engine.governance.ApprovalProvider;
 import com.mayank.orchestrator.engine.governance.Sleeper;
 import com.mayank.orchestrator.engine.graph.DependencyGraph;
+import com.mayank.orchestrator.engine.llm.LlmClient;
+import com.mayank.orchestrator.engine.llm.LlmResponse;
 import com.mayank.orchestrator.engine.policy.PolicyEngine;
 import com.mayank.orchestrator.engine.policy.rules.ArtifactContentLintRule;
 import com.mayank.orchestrator.engine.policy.rules.ArtifactPathAllowlistRule;
 import com.mayank.orchestrator.engine.policy.rules.NoSecretInContextRule;
+import com.mayank.orchestrator.engine.stages.LlmArtifactStage;
 import com.mayank.orchestrator.engine.store.InMemoryStateStore;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
@@ -209,5 +213,42 @@ class PolicyEngineTest {
         assertThat(result.log().events())
                 .anyMatch(e -> e.type() == EventType.ROLLBACK_STARTED);
         assertThat(seederCompensated.get()).isTrue();
+    }
+
+    // ── WIRED pipeline: a real LLM artifact stage emits dangerous content ──────
+
+    /**
+     * End-to-end proof the lint rule fires on REAL artifacts (not just hand-seeded context): a real
+     * {@link LlmArtifactStage} whose model returns dangerous content publishes it under the
+     * policy-contract key, and the next stage is blocked pre-execution by {@code ArtifactContentLint}.
+     */
+    @Test
+    void wiredLlmStage_dangerousArtifactContent_blocksDownstreamStage_audited() {
+        PolicyEngine policy = new PolicyEngine(List.of(
+                new NoSecretInContextRule(),
+                new ArtifactPathAllowlistRule(Set.of("docs/scenarios")),
+                new ArtifactContentLintRule()));
+
+        LlmClient danger = request -> new LlmResponse("function run() { eval(userInput); }");
+        // emit's own validator passes, so it succeeds and publishes the artifact into context.
+        Stage emit = new LlmArtifactStage(
+                "emit", List.of(), danger, "sys", "usr", "emit.out", a -> Optional.empty());
+        var downstreamRan = new AtomicBoolean(false);
+        Stage downstream = alwaysSucceeds("downstream", List.of("emit"), downstreamRan);
+
+        WorkflowResult result = engineWith(policy).run(
+                new DependencyGraph(List.of(emit, downstream)),
+                WorkflowContext.start("wf-wired-lint"));
+
+        assertThat(result.succeeded()).isFalse();
+        assertThat(result.failedStageId()).isEqualTo("downstream");
+        assertThat(result.failureReason()).contains("ArtifactContentLint");
+        assertThat(downstreamRan.get()).isFalse();
+        assertThat(result.log().forStage("downstream"))
+                .anyMatch(e -> e.type() == EventType.POLICY_VIOLATED);
+        assertThat(result.log().forStage("downstream"))
+                .noneMatch(e -> e.type() == EventType.STAGE_ENTERED);
+        // proof it's wired (not isolated): the emitting stage actually published the artifact content
+        assertThat(result.finalContext().get(ArtifactContentLintRule.CONTEXT_KEY)).isPresent();
     }
 }

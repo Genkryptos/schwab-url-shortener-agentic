@@ -6,28 +6,54 @@ import com.mayank.orchestrator.engine.execution.WorkflowResult;
 import com.mayank.orchestrator.engine.graph.DependencyGraph;
 import com.mayank.orchestrator.engine.llm.LlmClient;
 import com.mayank.orchestrator.engine.observability.AuditReport;
+import com.mayank.orchestrator.engine.policy.rules.ArtifactContentLintRule;
+import com.mayank.orchestrator.engine.policy.rules.ArtifactPathAllowlistRule;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Set;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
  * Executes a named governed scenario DAG and persists its deliverables under
  * {@code <baseDir>/<scenario>/}: one file per produced artifact, the reconstructable audit trace,
  * and the metrics summary. All three derive from the single run, so they always reconcile.
+ *
+ * <p>Every artifact file write is routed through the same {@link ArtifactPathAllowlistRule} allowlist
+ * ({@code docs/scenarios/**}) used by the engine's pre-execution policy phase: a write whose intended
+ * path is outside the allowlist is rejected (logged, not performed) rather than escaping the
+ * sanctioned output tree.
  */
 @Component
 public class ScenarioRunner {
 
+    private static final Logger log = LoggerFactory.getLogger(ScenarioRunner.class);
+
+    /** Artifacts may only be written under here — same prefix the policy phase enforces. */
+    static final Set<String> WRITE_ALLOWLIST = Set.of("docs/scenarios");
+
+    /** Internal policy-contract keys (published for the lint/allowlist rules) — not deliverables. */
+    private static final Set<String> INTERNAL_KEYS =
+            Set.of(ArtifactContentLintRule.CONTEXT_KEY, ArtifactPathAllowlistRule.CONTEXT_KEY);
+
     private final WorkflowEngine engine;
     private final LlmClient llm;
+    private final ArtifactPathAllowlistRule writeGuard;
 
     public ScenarioRunner(WorkflowEngine engine, LlmClient llm) {
+        this(engine, llm, WRITE_ALLOWLIST);
+    }
+
+    /** Test seam: inject the write allowlist to exercise rejection of out-of-allowlist paths. */
+    ScenarioRunner(WorkflowEngine engine, LlmClient llm, Set<String> writeAllowlist) {
         this.engine = engine;
         this.llm = llm;
+        this.writeGuard = new ArtifactPathAllowlistRule(writeAllowlist);
     }
 
     public record ScenarioOutcome(String runId, Path directory, WorkflowResult result) {}
@@ -39,17 +65,29 @@ public class ScenarioRunner {
         WorkflowResult result = engine.run(graph, WorkflowContext.start(runId));
 
         Path dir = baseDir.resolve(scenario);
-        persist(dir, runId, result);
+        persist(scenario, dir, runId, result);
         return new ScenarioOutcome(runId, dir, result);
     }
 
-    private void persist(Path dir, String runId, WorkflowResult result) throws IOException {
+    private void persist(String scenario, Path dir, String runId, WorkflowResult result)
+            throws IOException {
         Path artifacts = dir.resolve("artifacts");
         Files.createDirectories(artifacts);
 
         for (Map.Entry<String, Object> entry : result.finalContext().state().entrySet()) {
-            Path file = artifacts.resolve(sanitize(entry.getKey()) + ".md");
-            Files.writeString(file, String.valueOf(entry.getValue()), StandardCharsets.UTF_8);
+            String key = entry.getKey();
+            if (INTERNAL_KEYS.contains(key)) {
+                continue; // policy-signal keys, not deliverable artifacts
+            }
+            String fileName = sanitize(key) + ".md";
+            String intendedPath = "docs/scenarios/" + scenario + "/artifacts/" + fileName;
+            if (!writeGuard.allows(intendedPath)) {
+                log.warn("artifact_write_rejected scenario={} key={} path={} reason=outside-allowlist",
+                        scenario, key, intendedPath);
+                continue; // rejected by the allowlist — not written
+            }
+            Files.writeString(artifacts.resolve(fileName), String.valueOf(entry.getValue()),
+                    StandardCharsets.UTF_8);
         }
 
         Files.writeString(dir.resolve("audit-trace.txt"),
