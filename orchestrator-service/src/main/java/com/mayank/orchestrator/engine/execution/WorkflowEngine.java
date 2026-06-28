@@ -239,6 +239,20 @@ public final class WorkflowEngine {
 
                 switch (outcome.result()) {
                     case StageResult.Success success -> {
+                        // Post-execution policy: lint THIS stage's own artifact before its outputs
+                        // merge into the parent context. A violation fails the stage that produced
+                        // it (compensate + rollback), so no unlinted artifact is ever merged.
+                        PolicyVerdict artifactVerdict =
+                                policyEngine.evaluateArtifact(success.outputs(), stage);
+                        if (artifactVerdict instanceof PolicyVerdict.Violation v) {
+                            log = log.append(DecisionEvent.policyViolated(
+                                    ctx.workflowId(), stageId, v.rule(), v.reason()));
+                            log = triggerCompensation(stage, ctx, log, compensated);
+                            log = rollback(completed, graph, ctx, log, compensated);
+                            store.save(ctx, log);
+                            return WorkflowResult.failed(ctx, log, stageId,
+                                    "policy[" + v.rule() + "]: " + v.reason());
+                        }
                         for (Map.Entry<String, Object> entry : success.outputs().entrySet()) {
                             ctx = ctx.put(stageId, entry.getKey(), entry.getValue());
                         }
@@ -419,6 +433,22 @@ public final class WorkflowEngine {
 
             branchLog = branchLog.append(DecisionEvent.entered(ctx.workflowId(), stage.id()));
             ExecutionOutcome outcome = executeWithRetry(stage, ctx, branchLog);
+
+            // Post-execution policy on THIS branch's own artifact, before it merges into the wave.
+            // Namespaced per-stage keys mean a concurrent producer's artifact can never be the one
+            // linted here, so a terminal producer (e.g. documentation) can no longer be shadowed by
+            // a peer (e.g. testing) overwriting a shared key. A violation fails this branch, routing
+            // into the wave's existing failure/rollback path and auditing the offending stage.
+            if (outcome.result() instanceof StageResult.Success success) {
+                PolicyVerdict artifactVerdict = policyEngine.evaluateArtifact(success.outputs(), stage);
+                if (artifactVerdict instanceof PolicyVerdict.Violation v) {
+                    DecisionLog violationLog = outcome.log().append(DecisionEvent.policyViolated(
+                            ctx.workflowId(), stage.id(), v.rule(), v.reason()));
+                    return new BranchOutcome(stage.id(),
+                            new StageResult.Failure("policy[" + v.rule() + "]: " + v.reason()),
+                            violationLog);
+                }
+            }
             return new BranchOutcome(stage.id(), outcome.result(), outcome.log());
         } catch (Exception e) {
             // The canonical FAILED event is appended by runParallelWave for every failing branch;

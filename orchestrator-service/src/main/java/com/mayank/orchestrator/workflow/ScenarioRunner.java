@@ -37,8 +37,11 @@ public class ScenarioRunner {
     /** Artifacts may only be written under here — same prefix the policy phase enforces. */
     static final Set<String> WRITE_ALLOWLIST = Set.of("docs/scenarios");
 
-    /** Internal policy-contract keys (published for the lint/allowlist rules) — not deliverables. */
-    private static final Set<String> INTERNAL_KEYS =
+    /**
+     * Per-producer policy-contract key prefixes (published for the lint/allowlist rules under
+     * namespaced keys like {@code artifact.content.testing}) — internal signals, not deliverables.
+     */
+    private static final Set<String> INTERNAL_KEY_PREFIXES =
             Set.of(ArtifactContentLintRule.CONTEXT_KEY, ArtifactPathAllowlistRule.CONTEXT_KEY);
 
     private final WorkflowEngine engine;
@@ -76,8 +79,8 @@ public class ScenarioRunner {
 
         for (Map.Entry<String, Object> entry : result.finalContext().state().entrySet()) {
             String key = entry.getKey();
-            if (INTERNAL_KEYS.contains(key)) {
-                continue; // policy-signal keys, not deliverable artifacts
+            if (isInternalKey(key)) {
+                continue; // policy-signal keys (incl. per-stage namespaced), not deliverable artifacts
             }
             String fileName = sanitize(key) + ".md";
             String intendedPath = "docs/scenarios/" + scenario + "/artifacts/" + fileName;
@@ -94,6 +97,16 @@ public class ScenarioRunner {
                 AuditReport.renderTrace(runId, result.log()), StandardCharsets.UTF_8);
         Files.writeString(dir.resolve("metrics.txt"),
                 AuditReport.renderMetrics(runId, result.log()), StandardCharsets.UTF_8);
+    }
+
+    /** True for the policy-signal keys (the bare contract key or any per-stage namespaced form). */
+    private static boolean isInternalKey(String key) {
+        for (String prefix : INTERNAL_KEY_PREFIXES) {
+            if (key.equals(prefix) || key.startsWith(prefix + ".")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static String sanitize(String key) {

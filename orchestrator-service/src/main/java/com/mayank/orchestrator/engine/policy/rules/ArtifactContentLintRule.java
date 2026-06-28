@@ -2,7 +2,7 @@ package com.mayank.orchestrator.engine.policy.rules;
 
 import com.mayank.orchestrator.engine.domain.Stage;
 import com.mayank.orchestrator.engine.domain.WorkflowContext;
-import com.mayank.orchestrator.engine.policy.PolicyRule;
+import com.mayank.orchestrator.engine.policy.ArtifactScopedRule;
 import com.mayank.orchestrator.engine.policy.PolicyVerdict;
 import java.util.List;
 import java.util.regex.Pattern;
@@ -21,7 +21,7 @@ import java.util.regex.Pattern;
  *   <li>{@code os.system()} — Python process escape
  * </ul>
  */
-public final class ArtifactContentLintRule implements PolicyRule {
+public final class ArtifactContentLintRule implements ArtifactScopedRule {
 
     public static final String CONTEXT_KEY = "artifact.content";
 
@@ -37,6 +37,11 @@ public final class ArtifactContentLintRule implements PolicyRule {
     @Override
     public String name() {
         return "ArtifactContentLint";
+    }
+
+    @Override
+    public String contextKey() {
+        return CONTEXT_KEY;
     }
 
     @Override

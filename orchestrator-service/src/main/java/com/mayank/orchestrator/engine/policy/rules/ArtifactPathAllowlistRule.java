@@ -2,7 +2,7 @@ package com.mayank.orchestrator.engine.policy.rules;
 
 import com.mayank.orchestrator.engine.domain.Stage;
 import com.mayank.orchestrator.engine.domain.WorkflowContext;
-import com.mayank.orchestrator.engine.policy.PolicyRule;
+import com.mayank.orchestrator.engine.policy.ArtifactScopedRule;
 import com.mayank.orchestrator.engine.policy.PolicyVerdict;
 import java.util.Set;
 
@@ -16,7 +16,7 @@ import java.util.Set;
  * <p>Configure the allowlist at startup; each prefix is a path prefix, not a glob
  * (e.g. {@code "/app"} covers {@code "/app/dist"} and {@code "/app/releases/v1"}).
  */
-public final class ArtifactPathAllowlistRule implements PolicyRule {
+public final class ArtifactPathAllowlistRule implements ArtifactScopedRule {
 
     public static final String CONTEXT_KEY = "artifact.path";
 
@@ -29,6 +29,11 @@ public final class ArtifactPathAllowlistRule implements PolicyRule {
     @Override
     public String name() {
         return "ArtifactPathAllowlist";
+    }
+
+    @Override
+    public String contextKey() {
+        return CONTEXT_KEY;
     }
 
     /** True if {@code path} sits under one of the allow-listed prefixes. Reused by file-write guards. */

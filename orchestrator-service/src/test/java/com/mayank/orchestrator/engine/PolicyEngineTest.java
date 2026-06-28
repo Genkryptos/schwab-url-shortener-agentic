@@ -13,6 +13,7 @@ import com.mayank.orchestrator.engine.governance.Sleeper;
 import com.mayank.orchestrator.engine.graph.DependencyGraph;
 import com.mayank.orchestrator.engine.llm.LlmClient;
 import com.mayank.orchestrator.engine.llm.LlmResponse;
+import com.mayank.orchestrator.engine.policy.ArtifactScopedRule;
 import com.mayank.orchestrator.engine.policy.PolicyEngine;
 import com.mayank.orchestrator.engine.policy.rules.ArtifactContentLintRule;
 import com.mayank.orchestrator.engine.policy.rules.ArtifactPathAllowlistRule;
@@ -219,18 +220,22 @@ class PolicyEngineTest {
 
     /**
      * End-to-end proof the lint rule fires on REAL artifacts (not just hand-seeded context): a real
-     * {@link LlmArtifactStage} whose model returns dangerous content publishes it under the
-     * policy-contract key, and the next stage is blocked pre-execution by {@code ArtifactContentLint}.
+     * {@link LlmArtifactStage} whose model returns dangerous content is blocked POST-execution by
+     * {@code ArtifactContentLint} on its OWN namespaced artifact — the producing stage self-polices
+     * before its outputs merge, so the dangerous artifact never reaches the downstream stage or the
+     * final context. (Previously this was caught a stage later, by the successor's pre-check; the
+     * producer-side block is strictly stronger and is what makes parallel waves airtight.)
      */
     @Test
-    void wiredLlmStage_dangerousArtifactContent_blocksDownstreamStage_audited() {
+    void wiredLlmStage_dangerousArtifactContent_blocksProducerPostExecution_audited() {
         PolicyEngine policy = new PolicyEngine(List.of(
                 new NoSecretInContextRule(),
                 new ArtifactPathAllowlistRule(Set.of("docs/scenarios")),
                 new ArtifactContentLintRule()));
 
         LlmClient danger = request -> new LlmResponse("function run() { eval(userInput); }");
-        // emit's own validator passes, so it succeeds and publishes the artifact into context.
+        // emit's own validator passes, so it executes and publishes its artifact — then the
+        // post-execution content lint on its OWN namespaced key blocks it.
         Stage emit = new LlmArtifactStage(
                 "emit", List.of(), danger, "sys", "usr", "emit.out", a -> Optional.empty());
         var downstreamRan = new AtomicBoolean(false);
@@ -241,14 +246,26 @@ class PolicyEngineTest {
                 WorkflowContext.start("wf-wired-lint"));
 
         assertThat(result.succeeded()).isFalse();
-        assertThat(result.failedStageId()).isEqualTo("downstream");
+        assertThat(result.failedStageId()).isEqualTo("emit");
         assertThat(result.failureReason()).contains("ArtifactContentLint");
         assertThat(downstreamRan.get()).isFalse();
-        assertThat(result.log().forStage("downstream"))
-                .anyMatch(e -> e.type() == EventType.POLICY_VIOLATED);
+
+        // The producer is audited: it entered/executed, then its own artifact tripped the lint.
+        assertThat(result.log().forStage("emit"))
+                .anyMatch(e -> e.type() == EventType.STAGE_ENTERED);
+        assertThat(result.log().forStage("emit"))
+                .filteredOn(e -> e.type() == EventType.POLICY_VIOLATED)
+                .singleElement()
+                .satisfies(e -> {
+                    assertThat(e.detail()).contains("ArtifactContentLint");
+                    assertThat(e.detail()).contains("eval");
+                });
+        // downstream never started — the dangerous artifact was blocked before merge.
         assertThat(result.log().forStage("downstream"))
                 .noneMatch(e -> e.type() == EventType.STAGE_ENTERED);
-        // proof it's wired (not isolated): the emitting stage actually published the artifact content
-        assertThat(result.finalContext().get(ArtifactContentLintRule.CONTEXT_KEY)).isPresent();
+        // The dangerous artifact never merged into the final context (blocked before merge).
+        assertThat(result.finalContext()
+                        .get(ArtifactScopedRule.keyFor(ArtifactContentLintRule.CONTEXT_KEY, "emit")))
+                .isEmpty();
     }
 }

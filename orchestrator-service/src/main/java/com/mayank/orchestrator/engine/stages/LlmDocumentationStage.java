@@ -8,6 +8,7 @@ import com.mayank.orchestrator.engine.governance.RetryPolicy;
 import com.mayank.orchestrator.engine.governance.RetryableException;
 import com.mayank.orchestrator.engine.llm.LlmClient;
 import com.mayank.orchestrator.engine.llm.LlmRequest;
+import com.mayank.orchestrator.engine.policy.ArtifactScopedRule;
 import com.mayank.orchestrator.engine.policy.rules.ArtifactContentLintRule;
 import com.mayank.orchestrator.engine.policy.rules.ArtifactPathAllowlistRule;
 import java.time.Duration;
@@ -82,12 +83,13 @@ public final class LlmDocumentationStage implements Stage {
                     "Documentation missing endpoint references");
         }
 
-        // Also publish under the policy-contract keys so the content lint + path allowlist fire
-        // on the real artifact before the next stage executes.
+        // Also publish under this stage's per-stage namespaced policy-contract keys so the content
+        // lint + path allowlist fire on THIS stage's own artifact post-execution — and so the
+        // concurrent testing branch can never overwrite the key being linted.
         return new StageResult.Success(Map.of(
                 "documentation.artifact", artifact,
-                ArtifactContentLintRule.CONTEXT_KEY, artifact,
-                ArtifactPathAllowlistRule.CONTEXT_KEY,
+                ArtifactScopedRule.keyFor(ArtifactContentLintRule.CONTEXT_KEY, id()), artifact,
+                ArtifactScopedRule.keyFor(ArtifactPathAllowlistRule.CONTEXT_KEY, id()),
                 "docs/scenarios/artifacts/documentation.artifact.md"));
     }
 }

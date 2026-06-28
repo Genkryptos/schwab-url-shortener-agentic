@@ -8,6 +8,7 @@ import com.mayank.orchestrator.engine.governance.RetryPolicy;
 import com.mayank.orchestrator.engine.governance.RetryableException;
 import com.mayank.orchestrator.engine.llm.LlmClient;
 import com.mayank.orchestrator.engine.llm.LlmRequest;
+import com.mayank.orchestrator.engine.policy.ArtifactScopedRule;
 import com.mayank.orchestrator.engine.policy.rules.ArtifactContentLintRule;
 import com.mayank.orchestrator.engine.policy.rules.ArtifactPathAllowlistRule;
 import java.time.Duration;
@@ -89,13 +90,14 @@ public final class LlmArtifactStage implements Stage {
         if (failure.isPresent()) {
             throw new RetryableException(failure.get());
         }
-        // Publish the artifact under its own key AND under the policy-contract keys, so the
-        // pre-execution policy phase (content lint + path allowlist) evaluates the REAL artifact
-        // before any downstream stage runs.
+        // Publish the artifact under its own key AND under this stage's per-stage namespaced
+        // policy-contract keys, so the post-execution policy phase (content lint + path allowlist)
+        // evaluates THIS stage's REAL artifact before its outputs merge or are persisted — and so
+        // concurrent producers in a parallel wave never overwrite one another's artifact.
         return new StageResult.Success(Map.of(
                 outputKey, artifact,
-                ArtifactContentLintRule.CONTEXT_KEY, artifact,
-                ArtifactPathAllowlistRule.CONTEXT_KEY,
+                ArtifactScopedRule.keyFor(ArtifactContentLintRule.CONTEXT_KEY, id), artifact,
+                ArtifactScopedRule.keyFor(ArtifactPathAllowlistRule.CONTEXT_KEY, id),
                 "docs/scenarios/artifacts/" + outputKey + ".md"));
     }
 }
