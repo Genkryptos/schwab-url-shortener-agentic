@@ -69,6 +69,10 @@ wall-clock reliance (metrics tests use explicit `Instant`s). `mvn verify` gates 
   sweep — best-effort unwind, never a silent gap in the trail.
 - **API key handling** — read from `ANTHROPIC_API_KEY` only, never stored as a value field, never
   logged, and the 4xx response body is never chained into exceptions (verified by test).
+- **Actuator endpoints are unauthenticated** (accepted prototype boundary) — `/actuator/{health,info,
+  prometheus}` with `management.endpoint.health.show-details: always` expose component health
+  (DB/Redis) and the full metric set anonymously; the production fix is to restrict `/actuator/**` to
+  an internal network/role and set `show-details: when-authorized`.
 
 ## Why not Kafka (the threshold)
 

@@ -160,6 +160,11 @@ Architecture and the **requirement-4 capability → code mapping table** are in
   every request log line (MDC) and returned as the `X-Correlation-Id` header.
 - **`mvn verify` gates the build**: Spotless (format/hygiene) and SpotBugs
   (static analysis) both fail the build on violation.
+- **Actuator exposure (accepted prototype limitation).** `/actuator/{health,info,prometheus}` are
+  exposed **unauthenticated**, with `management.endpoint.health.show-details: always` — so component
+  health (DB/Redis) and the full metric set are anonymously readable. Deliberate at this scope; the
+  production fix is to restrict `/actuator/**` to an internal network/role and set `show-details:
+  when-authorized`.
 
 ## API
 

@@ -345,6 +345,11 @@ Proven by `RateLimitIT` (N+1 in-window → 429 + `Retry-After`).
   clears the MDC afterwards.
 - **Health** reflects real dependency state (`db` + `redis` indicators); a Redis
   outage still serves redirects from the DB (§9).
+- **Actuator exposure (accepted prototype limitation).** `/actuator/{health,info,prometheus}` are
+  exposed **unauthenticated**, with `management.endpoint.health.show-details: always` — so component
+  health (DB/Redis) and the full metric set are anonymously readable. Deliberate at this scope (like
+  the per-instance rate-limit map, §11); the production fix is to restrict `/actuator/**` to an
+  internal network/role and set `show-details: when-authorized`.
 
 Config lives in `application.yml` under `shortener.{base-url,cache,analytics,
 rate-limit}`, all env-overridable; `shortener.base-url` fails fast at startup if
