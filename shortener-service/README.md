@@ -116,8 +116,9 @@ the authenticated principal. Limiter state is **per-instance**; see Reliability.
 ### Authorizing delete & stats: per-URL management token
 `DELETE /api/v1/urls/{code}` and `GET …/stats` are **gated by a per-URL capability
 token**, not a user account. **Why:** sequential Base62 codes make enumeration
-trivial, so an unauthenticated soft-delete is an anonymous, irreversible takedown
-(and stats leak click data). **Why not Spring Security:** it isn't on the
+trivial, so *without* this gate an unauthenticated soft-delete **would be** an
+anonymous, irreversible takedown (and stats **would** leak click data) — which is
+exactly what the token closes. **Why not Spring Security:** it isn't on the
 classpath and full auth/identity is overkill for this prototype — a per-resource
 capability is the right-sized fix.
 
@@ -137,9 +138,19 @@ capability is the right-sized fix.
 
 ---
 
-## Quickstart (`docker compose up`)
+## Quickstart
 
-From the **repository root** (compose builds Postgres 16, Redis 7, and the service):
+**Easiest — `make app-up` from the repository root.** It starts Docker if needed, builds the images,
+brings up Postgres 16 + Redis 7 + the service, waits for health, and prints the URLs. See the
+[root README "Running it with `make`"](../README.md#running-it-with-make) section for the full target
+list, the host-port story, and prerequisites.
+
+```bash
+make app-up                       # build + start the stack, wait healthy, print URLs
+curl -s localhost:8080/actuator/health
+```
+
+Or drive Compose directly (also from the **repository root**):
 
 ```bash
 docker compose up --build
@@ -147,7 +158,8 @@ docker compose up --build
 curl -s localhost:8080/actuator/health
 ```
 
-Service on `:8080`. API docs at <http://localhost:8080/swagger-ui.html>.
+Service on `:8080` by default (override with `SHORTENER_HOST_PORT`; `make app-up` prints the actual
+mapped URL). API docs at <http://localhost:8080/swagger-ui.html>.
 
 ---
 

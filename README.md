@@ -51,6 +51,51 @@ curl localhost:8080/actuator/prometheus | grep shortener_
 open  localhost:8080/swagger-ui.html
 ```
 
+## Running it with `make`
+
+The repo root has a `Makefile` that is the simplest way to bring the product up: it starts Docker if
+needed, builds the images, brings up Postgres + Redis + the shortener service, waits until healthy,
+and prints the URLs. **Run every target from the repository root.** `make help` lists them all (it is
+the source of truth); the full set:
+
+| Target | What it does |
+| ------ | ------------ |
+| `make app-up` | Build the images and start the full stack (postgres + redis + shortener-service), then wait until the API reports healthy and print the URLs. Runs the helpers below as needed. |
+| `make app-down` | Stop the stack. **Data volumes are preserved.** |
+| `make app-restart` | `app-down` then `app-up`. |
+| `make app-rebuild` | Rebuild images with `--no-cache`, then `app-up`. |
+| `make app-logs` | Tail logs from all services (`Ctrl-C` to stop). |
+| `make app-status` | Show container status (`docker compose ps`). |
+| `make scenario NAME=greenfield` | Run one governed orchestrator scenario as a one-shot container (brings up Redis first). `NAME` ∈ `greenfield` \| `brownfield` \| `ambiguous` (default `greenfield`). |
+| `make clean` | Stop the stack **and delete the data volumes** (destructive). |
+| `make help` | List every target. |
+| `make ensure-docker` | _(helper)_ Start the Docker daemon if it isn't running (Docker Desktop / Colima / `systemctl`) and wait for it. |
+| `make ensure-env` | _(helper)_ Create the root `.env` from `.env.example` if it's missing. |
+| `make wait-health` | _(helper)_ Poll `/actuator/health` until the service is healthy. |
+
+**Host port.** The stack publishes the shortener on host port **`8080`** by default (the compose
+default and `.env.example`). Override it without editing tracked files by setting `SHORTENER_HOST_PORT`
+in the root `.env` (Compose reads it) or inline — e.g. `make app-up SHORTENER_HOST_PORT=8081`.
+`make app-up` reads the same `.env` and prints the URL it actually mapped — **trust that output** over
+the default here.
+
+**Once up** (substitute your mapped port for `8080`):
+
+- Health — <http://localhost:8080/actuator/health>
+- Swagger UI — <http://localhost:8080/swagger-ui.html> (OpenAPI spec at `/v3/api-docs`)
+- Metrics — <http://localhost:8080/actuator/prometheus>
+
+**Prerequisites.** Docker (for the stack and the Testcontainers tests). For local Maven builds you
+also need **JDK 21** — it is the enforced toolchain, and newer JDKs break the SpotBugs static-analysis
+step (`export JAVA_HOME=$(/usr/libexec/java_home -v 21)` on macOS).
+
+**Scenarios via `make`.** `make scenario NAME=<greenfield|brownfield|ambiguous>` runs a governed SDLC
+scenario one-shot. Each run writes its artifact set, `audit-trace.txt`, and `metrics.txt` under
+**`orchestrator-service/docs/scenarios/<name>/`** (bind-mounted back to the host). A live run needs an
+LLM key in `orchestrator-service/.env` (copy its `.env.example`); release approval there defaults to
+`APPROVAL_MODE=auto` (audited as a machine) — see the orchestrator README's
+[Approval modes](orchestrator-service/README.md#approval-modes-interactive-vs-non-interactive).
+
 ## Orchestrator: governed SDLC scenarios
 
 The `orchestrator-service` runs the SDLC as a governed DAG
@@ -88,10 +133,15 @@ docker compose up -d redis                                       # (or the full 
 docker compose --profile orchestrator run --rm orchestrator greenfield
 ```
 
-`run` is interactive, so the release-readiness `[y/N]` approval prompt works; keys come from
-`orchestrator-service/.env` (`env_file`); outputs are bind-mounted back to
-`orchestrator-service/docs/scenarios/`. Prefer the host path? `cd orchestrator-service && ./run greenfield`
-does the same without Docker (needs JDK 21).
+Keys come from `orchestrator-service/.env` (`env_file`); outputs are bind-mounted back to
+`orchestrator-service/docs/scenarios/`. Release approval follows the provider selected at startup: the
+shipped `.env.example` sets `APPROVAL_MODE=auto`, so a container run **auto-approves** (audited under a
+non-human approver id); attach a TTY (drop `APPROVAL_MODE`, run in a terminal) for the interactive
+`[y/N]` human gate, or run non-interactively without auto to have it **fail loudly with guidance**
+rather than dead-end — see the orchestrator README's
+[Approval modes](orchestrator-service/README.md#approval-modes-interactive-vs-non-interactive). Prefer
+the host path? `cd orchestrator-service && ./run greenfield` does the same without Docker (needs JDK
+21), or just `make scenario NAME=greenfield` from the repo root.
 
 Build/test the engine with `mvn -f orchestrator-service/pom.xml verify` (JDK 21; Docker for the Redis IT).
 Architecture and the **requirement-4 capability → code mapping table** are in

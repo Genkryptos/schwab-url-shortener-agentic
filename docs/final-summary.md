@@ -5,8 +5,9 @@
 A URL shortener (`shortener-service`) plus a **governed agentic SDLC engine**
 (`orchestrator-service`) that plans and drives delivery of it. The orchestrator is a generic,
 framework-free workflow engine — a typed DAG of stages run under explicit governance (entry/exit
-gates, bounded retries, fallback, reverse-order rollback, safe-stop, policy guardrails, and a human
-approval gate) with an append-only audit trail from which reliability metrics are derived. LLM-backed
+gates, bounded retries, fallback, reverse-order rollback, safe-stop, policy guardrails, and an
+approval gate — human, or an audited auto-approval for non-interactive runs) with an append-only
+audit trail from which reliability metrics are derived. LLM-backed
 stages do real SDLC work (testing, documentation, design/requirements reasoning) behind a port, and
 their artifacts are **validated against acceptance criteria** before a stage may pass.
 
@@ -54,8 +55,16 @@ wall-clock reliance (metrics tests use explicit `Instant`s). `mvn verify` gates 
 - **Redis down at save** — the orchestrator treats its state store as the system of record for
   restart-survival, so it fails hard rather than silently losing history. (Contrast Part 1, where
   Redis is an *optional* cache and the shortener degrades to Postgres.)
-- **Approval is a single stdin channel** — usable only on sequential waves; an approval gate inside a
-  parallel wave is rejected as a misconfiguration (fail fast).
+- **Approval provider is selected at startup** (`ApprovalConfig`): a human TTY console gate, an
+  audited auto-approval (`APPROVAL_MODE=auto`, recorded under the non-human approver id
+  `non-interactive-auto-approver`), or a fail-fast that errors with guidance when stdin is
+  non-interactive and auto is unset — never a silent safe-stop or a container dead-end. Whichever is
+  chosen it is a single approval channel, so it is handled only on sequential waves; an approval gate
+  inside a parallel wave is rejected as a misconfiguration (fail fast).
+- **Artifact policy holds under parallelism.** The artifact guardrails are evaluated post-execution
+  on each producing stage's own (per-stage namespaced) artifact, so the `testing ∥ documentation`
+  wave can't let one branch's clean output shadow another's dangerous one; secret scanning still runs
+  pre-execution over the full context.
 - **Compensation that throws** is recorded (`COMPENSATION_FAILED`) and does not abort the rollback
   sweep — best-effort unwind, never a silent gap in the trail.
 - **API key handling** — read from `ANTHROPIC_API_KEY` only, never stored as a value field, never

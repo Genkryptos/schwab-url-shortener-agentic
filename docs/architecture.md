@@ -229,12 +229,16 @@ stable token (`INVALID_URL`, `UNSAFE_URL`, `INVALID_ALIAS`, `ALIAS_ALREADY_EXIST
 `NOT_FOUND`, `GONE`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`, `VALIDATION_ERROR`,
 `MALFORMED_REQUEST`, `INTERNAL_ERROR`). Stack traces and framework types never reach the client.
 
-**Per-URL management token (delete & stats auth).** Enumerable sequential codes make an
-unauthenticated soft-delete an anonymous, irreversible takedown. Rather than add Spring Security to a
+**Per-URL management token (delete & stats auth).** Delete and stats are **gated by a per-URL
+capability token** — they are not anonymous. (Enumerable sequential codes mean that *without* this
+gate an unauthenticated soft-delete would have been an anonymous, irreversible takedown and stats
+would have leaked click data; the token closes exactly that.) Rather than add Spring Security to a
 prototype, create mints a 256-bit capability token (`ManagementToken`), stores only its SHA-256 hash
-(migration `V4`), and returns the plaintext **once** (`managementToken` on 201). `DELETE` and `…/stats`
-require it in `X-Management-Token` (hashed + constant-time compared): missing → 401, wrong → 403.
-Legacy rows (pre-`V4`, null hash) are not manageable. Token plaintext is never stored or logged.
+(migration `V4`), and returns the plaintext **once** (`managementToken` on 201; omitted on the
+idempotent 200). `DELETE` and `…/stats` require it in `X-Management-Token`, hashed and
+**constant-time** compared to the stored hash: missing → **401 UNAUTHORIZED**, wrong → **403
+FORBIDDEN**. Legacy rows (pre-`V4`, null hash) are not manageable. Token plaintext is never stored or
+logged.
 
 Every endpoint is documented in OpenAPI with request/response examples and the
 error schema (§12).
@@ -479,8 +483,9 @@ domain  (no framework)                            Stage, WorkflowContext, Decisi
 
 Ports keep infrastructure out of the core: `StateStore` (→ `InMemoryStateStore` /
 `RedisStateStore`), `LlmClient` (→ `AnthropicLlmClient` / `OpenAiCompatibleLlmClient` / fakes,
-selected by `LlmClientFactory`), `ApprovalProvider`
-(→ `ConsoleApprovalProvider` / injected lambdas).
+selected by `LlmClientFactory`), `ApprovalProvider` (→ `ConsoleApprovalProvider` /
+`AutoApprovalProvider` / `FailFastApprovalProvider`, selected at startup by `ApprovalConfig`;
+injected lambdas in tests).
 
 ## P2.2 Orchestration model
 
@@ -496,15 +501,24 @@ a single shared private `execute(active, …)` method backs both a full `run` an
 for each wave (filtered to the active set):
   safe-stop?  ─yes─▶ log SAFE_STOPPED, persist, return
   wave size 1 ──▶ entry gate ─blocked─▶ skip
-                  policy      ─violation─▶ rollback, fail
+                  policy (context-wide, pre-exec) ─violation─▶ rollback, fail
                   approval?   ─reject──▶ safe-stop
                   ENTERED ▶ execute (retry on RetryableException ▶ fallback)
-                          ▶ Success ▶ exit gate ─reject─▶ compensate + rollback, fail
-                                                 accept  ▶ COMPLETED, persist
+                          ▶ Success ▶ artifact policy (post-exec, this stage's OWN
+                                        namespaced artifact) ─violation─▶ compensate + rollback, fail
+                                     ▶ exit gate ─reject─▶ compensate + rollback, fail
+                                                  accept ▶ COMPLETED, persist
                           ▶ Failure ▶ compensate + rollback, fail
-  wave size >1 ──▶ run branches on virtual threads, join, merge deterministically;
-                   any branch failure ▶ rollback the wave + all prior completed
+  wave size >1 ──▶ run branches on virtual threads; each branch lints its OWN artifact
+                   post-execution (per-stage namespaced key) before the join; join, merge
+                   deterministically; any branch failure ▶ rollback the wave + all prior completed
 ```
+
+Policy runs in **two complementary phases**: the context-wide pre-execution check (secret scanning)
+guards what a stage may *read*, while the artifact rules run **post-execution on each producing
+stage's own namespaced artifact** — so every produced artifact is linted before it merges or
+persists, including inside the parallel wave (see "Policy guardrails" in the req-4 table and the
+orchestrator README).
 
 State (`WorkflowContext` + `DecisionLog`) is persisted to the `StateStore` at every wave
 boundary, so a run survives restart and is reconstructable.
@@ -518,7 +532,9 @@ requirements ─▶ design ─▶ implementation ─┬─▶ testing ───�
 ```
 
 `testing ∥ documentation` is the one parallel wave; `release-readiness` is the join and the
-sole human-approval gate. Built by `workflow/SdlcWorkflow` (the `run-sdlc` demo) and, with
+sole approval gate (satisfied by the human TTY console, an audited auto-approval for non-interactive
+runs, or a fail-fast — see the approval rows below). Built by `workflow/SdlcWorkflow` (the `run-sdlc`
+demo) and, with
 scenario-specific validators, by `workflow/ScenarioCatalog` (greenfield/brownfield/ambiguous).
 
 ## Key decisions & rationale
@@ -529,6 +545,15 @@ scenario-specific validators, by `workflow/ScenarioCatalog` (greenfield/brownfie
   is a pure function — no engine-side bookkeeping that can drift from the trail.
 - **Approval only on sequential waves.** Concurrent human approval over one channel is
   unsound, so an approval gate inside a parallel wave fails fast (misconfiguration).
+- **Approval provider is selected at startup** (`ApprovalConfig`): human TTY console gate,
+  audited auto-approval (`APPROVAL_MODE=auto`, recorded under a non-human approver id), or fail-fast
+  with guidance when stdin is non-interactive and auto is unset — a machine approval is never logged
+  as a human, and a non-interactive run never silently dead-ends.
+- **Artifact policy is evaluated post-execution, per producing stage.** Each stage lints its OWN
+  artifact (published under a per-stage namespaced key) before its output merges or persists — so the
+  guardrails hold under the parallel `testing ∥ documentation` wave, where a single shared key would
+  let one producer's clean artifact shadow another's dangerous one. Context-wide secret scanning still
+  runs pre-execution.
 - **Compensation failures are recorded, not swallowed** (`COMPENSATION_FAILED`); rollback is
   best-effort and continues past a throwing stage.
 - **Re-plan reuses the run driver**, filtered to the stale set — no second execution path to
@@ -546,12 +571,12 @@ Every capability points at the concrete class/mechanism and the test that proves
 | **Entry / exit gates** | `engine/domain/EntryGate`, `engine/domain/ExitGate`; enforced in `WorkflowEngine.execute` | `WorkflowEngineTest` (entry skip, exit reject) |
 | **Parallel + safe synchronization** | `WorkflowEngine.runParallelWave` (virtual threads, `CompletableFuture.allOf`, deterministic alphabetical context merge) over `DependencyGraph.waves()` | `SdlcWorkflowTest` (CyclicBarrier concurrency proof, join, no-deadlock) |
 | **Context + decision lineage** | `engine/domain/WorkflowContext` (append-only `lineage`), `engine/domain/DecisionLog` + `DecisionEvent` | `WorkflowContextLineageTest`, `RedisStateStoreIT` (restart round-trip) |
-| **Human approval (CLI)** | `engine/governance/ApprovalGate` · `ApprovalProvider` · `ApprovalDecision`; `infrastructure/approval/ConsoleApprovalProvider` | `ApprovalGateTest` (approve/reject/audited) |
+| **Human approval (CLI)** | `engine/governance/ApprovalGate` · `ApprovalProvider` · `ApprovalDecision`; provider chosen at startup by `infrastructure/approval/ApprovalConfig` — `ConsoleApprovalProvider` (human TTY `[y/N]`), `AutoApprovalProvider` (`APPROVAL_MODE=auto`, audited as the non-human `non-interactive-auto-approver`), or `FailFastApprovalProvider` (non-interactive + no auto → fails loudly with guidance, never a silent reject) | `ApprovalGateTest` (approve/reject/audited), `ApprovalProviderSelectionTest` (three-way selection) |
 | **Bounded retries (exp. backoff)** | `engine/governance/RetryPolicy` · `RetryableException` · `Sleeper`; `WorkflowEngine.executeWithRetry` | `RetryFallbackTest` |
 | **Fallback** | `engine/governance/Fallback`; invoked on retry exhaustion in `executeWithRetry` | `RetryFallbackTest` |
 | **Rollback (reverse, idempotent)** | `WorkflowEngine.rollback` / `triggerCompensation`; `Stage.compensate` | `RollbackTest` (reverse order, idempotent, compensate-throws audited) |
 | **Safe-stop** | `engine/governance/StopSignal`; checked per wave in `WorkflowEngine.execute` | `SafeStopTest` (state preserved, distinct from failure) |
-| **Policy guardrails** | `engine/policy/PolicyEngine` · `PolicyRule` · `PolicyVerdict`; rules `NoSecretInContextRule`, `ArtifactPathAllowlistRule`, `ArtifactContentLintRule` | `PolicyEngineTest` |
+| **Policy guardrails** | `engine/policy/PolicyEngine` · `PolicyRule` · `PolicyVerdict`; `NoSecretInContextRule` (full-context, **pre-execution**) plus the `ArtifactScopedRule`s `ArtifactPathAllowlistRule` + `ArtifactContentLintRule` evaluated **post-execution per producing stage** on that stage's **per-stage namespaced** artifact key (so they hold under the `testing ∥ documentation` parallel wave, not only sequentially) | `PolicyEngineTest`, `ScenarioRunnerTest` (parallel-wave producer block) |
 | **Audit observability** | `engine/domain/DecisionLog` (17 event types) + `engine/observability/AuditReport`; persisted via `StateStore` / `RedisStateStore` | `AuditReportTest`, `RedisStateStoreIT` |
 | **Reliability metrics** | `engine/observability/WorkflowMetrics` (pure fn of the log); `WorkflowResult.metrics()` | `WorkflowMetricsTest` (counts reconcile, exact MTTR/latency) |
 | **Dynamic re-planning** | `WorkflowEngine.replan`; `engine/execution/StalenessDetector`; `DependencyGraph.transitiveDependents` | `ReplanTest`, `StalenessDetectorTest` |

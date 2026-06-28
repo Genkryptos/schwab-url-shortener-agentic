@@ -27,7 +27,9 @@ engine.domain                           Stage, WorkflowContext, DecisionLog, Sta
   restart-survival. The engine never imports Redis.
 - **`LlmClient`** is a port: stages depend on the interface; `AnthropicLlmClient` is the only HTTP
   detail, swappable with a fake in tests.
-- **`ApprovalProvider`** is a port: `ConsoleApprovalProvider` for CLI, injectable lambda in tests.
+- **`ApprovalProvider`** is a port: `ApprovalConfig` selects `ConsoleApprovalProvider` (human TTY),
+  `AutoApprovalProvider` (`APPROVAL_MODE=auto`), or `FailFastApprovalProvider` (non-interactive, no
+  auto) at startup; tests inject a lambda. See [Approval modes](#approval-modes-interactive-vs-non-interactive).
 
 ## Core model
 
@@ -63,16 +65,30 @@ engine.domain                           Stage, WorkflowContext, DecisionLog, Sta
 
 ## Policy guardrails
 
-A composable `PolicyEngine` (list of `PolicyRule` objects, not an if-chain) is evaluated before
-every stage. Shipped rules:
+A composable `PolicyEngine` (list of `PolicyRule` objects, not an if-chain) enforces guardrails in
+**two complementary phases**. Shipped rules:
 
 - `NoSecretInContextRule` — blocks secret-shaped keys/values (password/secret/private-key, AWS
-  access-key / PEM patterns) leaking into the shared context.
-- `ArtifactPathAllowlistRule` — blocks artifact write targets outside allow-listed path prefixes.
+  access-key / PEM patterns) leaking into the shared context. **Context-wide, evaluated
+  pre-execution** before each stage runs.
+- `ArtifactPathAllowlistRule` — blocks artifact write targets outside the allow-listed path prefix
+  (`docs/scenarios`).
 - `ArtifactContentLintRule` — blocks dangerous artifact content (`Runtime.exec`, `ProcessBuilder`,
   `rm -rf`, template injection, `eval(`, `os.system(`).
 
-Violations block the stage pre-execution and are audited with the rule name + reason.
+The two artifact rules are `ArtifactScopedRule`s, evaluated **post-execution on each producing
+stage's OWN artifact** — before that stage's output merges into the shared context or is persisted.
+Each producer publishes its artifact under a **per-stage namespaced key**
+(`artifact.content.<stageId>` / `artifact.path.<stageId>`), so in the `testing ∥ documentation`
+parallel wave the two concurrent producers can't overwrite a single shared key: every produced
+artifact is linted regardless of wave position, and a violation fails *that* stage into the normal
+rollback path. (An earlier design checked only a *successor* stage's view of one shared key, which
+let a peer branch's clean artifact shadow a dangerous one in the parallel wave — post-execution
+per-stage evaluation closes that lint shadow.)
+
+Violations are audited with the offending stage id, the rule name, and the reason (`POLICY_VIOLATED`).
+Proven by `PolicyEngineTest` (rules + pre/post evaluation) and `ScenarioRunnerTest` (the parallel-wave
+producer test: a dangerous documentation artifact is blocked and never persisted).
 
 ## LLM stages
 
@@ -238,8 +254,12 @@ docker compose up -d redis
 docker compose --profile orchestrator run --rm orchestrator greenfield
 ```
 
-It is a profiled service, so plain `docker compose up` never starts it; `run` keeps the approval
-prompt interactive and bind-mounts outputs to `docs/scenarios/`.
+It is a profiled service, so plain `docker compose up` never starts it; outputs are bind-mounted to
+`docs/scenarios/`. How the release approval is satisfied depends on the runtime — see
+[Approval modes](#approval-modes-interactive-vs-non-interactive) below. The shipped
+`orchestrator-service/.env.example` sets `APPROVAL_MODE=auto`, so a container run auto-approves
+(audited as a machine) rather than waiting on a `[y/N]` prompt; drop `APPROVAL_MODE` and attach a TTY
+for the interactive human gate.
 
 ### Approval modes (interactive vs non-interactive)
 
