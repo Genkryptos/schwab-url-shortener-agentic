@@ -36,12 +36,16 @@ public class ShortenController {
 
     private static final String CREATE_REQUEST_EXAMPLE = """
             {"url": "https://example.com/some/very/long/path?ref=newsletter"}""";
+    /** Header carrying the per-URL management token on delete/stats. */
+    public static final String MANAGEMENT_TOKEN_HEADER = "X-Management-Token";
+
     private static final String CREATE_RESPONSE_EXAMPLE = """
             {"shortCode":"3k",
              "shortUrl":"http://localhost:8080/3k",
              "originalUrl":"https://example.com/some/very/long/path?ref=newsletter",
              "createdAt":"2026-06-27T10:15:30Z",
-             "expiresAt":null}""";
+             "expiresAt":null,
+             "managementToken":"save-this-shown-once-<base64url>"}""";
     private static final String UNSAFE_URL_EXAMPLE = """
             {"timestamp":"2026-06-27T10:15:30Z","status":400,"errorCode":"UNSAFE_URL",
              "message":"URL targets a disallowed host","path":"/api/v1/shorten"}""";
@@ -89,7 +93,9 @@ public class ShortenController {
             @Valid @RequestBody CreateShortUrlRequest request) {
         CreateShortUrlResult result = shortenService.create(
                 new CreateShortUrlCommand(request.url(), request.alias(), request.expiresAt()));
-        ShortUrlResponse body = ShortUrlResponse.of(result.url(), properties.baseUrl());
+        // managementToken is non-null only on a genuine create (201); omitted on idempotent 200.
+        ShortUrlResponse body =
+                ShortUrlResponse.of(result.url(), properties.baseUrl(), result.managementToken());
         HttpStatus status = result.created() ? HttpStatus.CREATED : HttpStatus.OK;
         return ResponseEntity.status(status).body(body);
     }
@@ -119,14 +125,21 @@ public class ShortenController {
 
     @Operation(summary = "Soft-delete a short code",
             description = "Marks the code inactive (active=false) and evicts the cache. "
-                    + "The code thereafter resolves to 410.")
+                    + "The code thereafter resolves to 410. Requires the per-URL management token "
+                    + "(X-Management-Token header) returned when the URL was created.")
     @ApiResponses({
             @ApiResponse(responseCode = "204", description = "Deleted (no content)"),
+            @ApiResponse(responseCode = "401", description = "Management token missing",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "403", description = "Management token invalid",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
             @ApiResponse(responseCode = "404", description = "Unknown code",
                     content = @Content(schema = @Schema(implementation = ErrorResponse.class)))})
     @DeleteMapping("/api/v1/urls/{code:[0-9A-Za-z_-]{1,16}}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void delete(@PathVariable String code) {
-        shortenService.softDelete(code);
+    public void delete(
+            @PathVariable String code,
+            @RequestHeader(value = MANAGEMENT_TOKEN_HEADER, required = false) String managementToken) {
+        shortenService.softDelete(code, managementToken);
     }
 }

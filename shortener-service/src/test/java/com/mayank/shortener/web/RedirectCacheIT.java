@@ -6,6 +6,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.mayank.shortener.domain.ManagementToken;
 import com.mayank.shortener.domain.UrlHashes;
 import com.mayank.shortener.repository.UrlEntity;
 import com.mayank.shortener.repository.UrlRepository;
@@ -81,17 +82,20 @@ class RedirectCacheIT {
 
         mockMvc.perform(get("/" + code)).andExpect(status().isFound()); // populate cache
 
-        mockMvc.perform(delete("/api/v1/urls/" + code)).andExpect(status().isNoContent());
+        mockMvc.perform(delete("/api/v1/urls/" + code).header("X-Management-Token", SEED_TOKEN))
+                .andExpect(status().isNoContent());
 
         // If eviction failed, the cached entry would still 302; it must now be Gone
         // (the cache was evicted and the DB row is inactive).
         mockMvc.perform(get("/" + code)).andExpect(status().isGone());
     }
 
+    private static final String SEED_TOKEN = "seed-mgmt-token";
+
     private String insert(String url) {
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-        UrlEntity saved = writer.insert(
-                UrlEntity.forGeneratedCode(url, UrlHashes.sha256Hex(url), now, null));
-        return saved.getShortCode();
+        UrlEntity entity = UrlEntity.forGeneratedCode(url, UrlHashes.sha256Hex(url), now, null);
+        entity.assignManagementTokenHash(ManagementToken.hash(SEED_TOKEN));
+        return writer.insert(entity).getShortCode();
     }
 }

@@ -115,10 +115,10 @@ Architecture and the **requirement-4 capability → code mapping table** are in
 
 | Method & path | Purpose |
 | ------------- | ------- |
-| `POST /api/v1/shorten` | Create (or idempotently return) a short URL. Body `{url, alias?, expiresAt?}`. Rate-limited (see below). |
+| `POST /api/v1/shorten` | Create (or idempotently return) a short URL. Body `{url, alias?, expiresAt?}`. Returns a one-time `managementToken` on 201 (save it). Rate-limited (see below). |
 | `GET /{code}` | Redirect (302) to the original URL. Unknown → 404, expired/inactive → 410. |
-| `GET /api/v1/urls/{code}/stats` | `{clickCount, lastAccessedAt, createdAt, topReferrers[]}`. |
-| `DELETE /api/v1/urls/{code}` | Soft-delete (`active=false`) + cache evict → 204. The code then resolves to 410. Unknown → 404. |
+| `GET /api/v1/urls/{code}/stats` | `{clickCount, lastAccessedAt, createdAt, topReferrers[]}`. Requires `X-Management-Token`. |
+| `DELETE /api/v1/urls/{code}` | Soft-delete (`active=false`) + cache evict → 204. Requires `X-Management-Token` (missing → 401, wrong → 403). Unknown → 404. |
 
 See [docs/architecture.md](docs/architecture.md) for the full design (idempotency,
 SSRF validation, the redirect cache, and the error contract).

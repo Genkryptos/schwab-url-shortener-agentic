@@ -207,8 +207,8 @@ aliases are required to be **≥ 8 chars** — no lookups or retries needed.
 | ------------- | --------- |
 | `POST /api/v1/shorten` | Create or idempotently return a short URL. **201** new / **200** existing. Rate-limited. |
 | `GET /{code}` | **302** to the original URL (cache-aside). Unknown → **404**, expired/inactive → **410**. Records a click off-path. |
-| `GET /api/v1/urls/{code}/stats` | `{clickCount, lastAccessedAt, createdAt, topReferrers[]}`. Unknown → 404. |
-| `DELETE /api/v1/urls/{code}` | **Soft delete** (`active=false`) + cache evict → **204**. Code then resolves to 410. Unknown → 404. |
+| `GET /api/v1/urls/{code}/stats` | `{clickCount, lastAccessedAt, createdAt, topReferrers[]}`. Requires `X-Management-Token`. Unknown → 404. |
+| `DELETE /api/v1/urls/{code}` | **Soft delete** (`active=false`) + cache evict → **204**. Requires `X-Management-Token` (missing → 401, wrong → 403). Code then resolves to 410. Unknown → 404. |
 
 **Idempotent create.** "Identical" = the normalized URL (lowercase scheme/host,
 default port + fragment + userinfo dropped, empty path → `/`, query verbatim),
@@ -226,8 +226,15 @@ deferred.
 domain exceptions, bean validation, malformed JSON, rate-limit, and an `Exception`
 fallback — to `{timestamp, status, errorCode, message, path}`. `errorCode` is a
 stable token (`INVALID_URL`, `UNSAFE_URL`, `INVALID_ALIAS`, `ALIAS_ALREADY_EXISTS`,
-`NOT_FOUND`, `GONE`, `RATE_LIMITED`, `VALIDATION_ERROR`, `MALFORMED_REQUEST`,
-`INTERNAL_ERROR`). Stack traces and framework types never reach the client.
+`NOT_FOUND`, `GONE`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`, `VALIDATION_ERROR`,
+`MALFORMED_REQUEST`, `INTERNAL_ERROR`). Stack traces and framework types never reach the client.
+
+**Per-URL management token (delete & stats auth).** Enumerable sequential codes make an
+unauthenticated soft-delete an anonymous, irreversible takedown. Rather than add Spring Security to a
+prototype, create mints a 256-bit capability token (`ManagementToken`), stores only its SHA-256 hash
+(migration `V4`), and returns the plaintext **once** (`managementToken` on 201). `DELETE` and `…/stats`
+require it in `X-Management-Token` (hashed + constant-time compared): missing → 401, wrong → 403.
+Legacy rows (pre-`V4`, null hash) are not manageable. Token plaintext is never stored or logged.
 
 Every endpoint is documented in OpenAPI with request/response examples and the
 error schema (§12).
@@ -431,6 +438,7 @@ delivery scenarios are **built** — see Part 2.
 | Alias ≥ 8 chars → disjoint from generated codes | §7; `Aliases` Javadoc |
 | SSRF denylist, DNS-free and pure | §8; `SsrfGuard` Javadoc |
 | One error contract, no leaked traces | §8; `GlobalExceptionHandler` |
+| Per-URL management token for delete/stats (no Spring Security) | §8; `ManagementToken`, `V4` migration |
 | Cache-aside, correctness invariant to cache state | §9; `ShortenService` Javadoc |
 | Degrade-not-fail on Redis outage (WARN once) | §9; `RedisRedirectCache` |
 | Analytics off the hot path; reject overflow; Kafka seam | §10; `ClickAnalyticsRecorder`, `ClickEventSink` |

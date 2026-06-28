@@ -63,14 +63,19 @@ class SchemaValidationMismatchTest {
                 postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
              Statement statement = connection.createStatement()) {
             statement.execute("CREATE SEQUENCE url_seq START WITH 1 INCREMENT BY 50");
+            // Mirror the real schema but deliberately omit click_count, so validation fails on
+            // exactly that column (deterministic regardless of how many columns the entity maps).
             statement.execute("""
                     CREATE TABLE url (
-                        id           BIGINT        NOT NULL,
-                        original_url VARCHAR(2048) NOT NULL,
-                        short_code   VARCHAR(16)   NOT NULL,
-                        created_at   TIMESTAMPTZ   NOT NULL,
-                        expires_at   TIMESTAMPTZ,
-                        active       BOOLEAN       NOT NULL,
+                        id                    BIGINT        NOT NULL,
+                        original_url          VARCHAR(2048) NOT NULL,
+                        short_code            VARCHAR(16)   NOT NULL,
+                        url_hash              VARCHAR(64)   NOT NULL,
+                        custom_alias          BOOLEAN       NOT NULL,
+                        created_at            TIMESTAMPTZ   NOT NULL,
+                        expires_at            TIMESTAMPTZ,
+                        active                BOOLEAN       NOT NULL,
+                        management_token_hash VARCHAR(64),
                         CONSTRAINT pk_url PRIMARY KEY (id)
                     )
                     """);

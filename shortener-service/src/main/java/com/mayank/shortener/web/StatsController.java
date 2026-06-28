@@ -10,6 +10,7 @@ import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -35,16 +36,25 @@ public class StatsController {
         this.statsService = statsService;
     }
 
-    @Operation(summary = "Get click stats for a short code")
+    @Operation(summary = "Get click stats for a short code",
+            description = "Requires the per-URL management token (X-Management-Token header) "
+                    + "returned when the URL was created.")
     @ApiResponses({
             @ApiResponse(responseCode = "200", description = "Stats",
                     content = @Content(schema = @Schema(implementation = StatsResponse.class),
                             examples = @ExampleObject(value = STATS_EXAMPLE))),
+            @ApiResponse(responseCode = "401", description = "Management token missing",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "403", description = "Management token invalid",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
             @ApiResponse(responseCode = "404", description = "Unknown code",
                     content = @Content(schema = @Schema(implementation = ErrorResponse.class),
                             examples = @ExampleObject(value = NOT_FOUND_EXAMPLE)))})
     @GetMapping("/api/v1/urls/{code:[0-9A-Za-z_-]{1,16}}/stats")
-    public StatsResponse stats(@PathVariable String code) {
-        return statsService.stats(code);
+    public StatsResponse stats(
+            @PathVariable String code,
+            @RequestHeader(value = ShortenController.MANAGEMENT_TOKEN_HEADER, required = false)
+            String managementToken) {
+        return statsService.stats(code, managementToken);
     }
 }

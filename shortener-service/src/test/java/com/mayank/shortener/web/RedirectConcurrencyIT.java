@@ -7,6 +7,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mayank.shortener.domain.ManagementToken;
 import com.mayank.shortener.domain.UrlHashes;
 import com.mayank.shortener.repository.UrlEntity;
 import com.mayank.shortener.repository.UrlRepository;
@@ -138,15 +139,19 @@ class RedirectConcurrencyIT {
                 assertThat(clickCount(code)).isEqualTo(THREADS + 1));
     }
 
+    private static final String SEED_TOKEN = "seed-mgmt-token";
+
     private String insertHotUrl(String url) {
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-        return writer.insert(UrlEntity.forGeneratedCode(url, UrlHashes.sha256Hex(url), now, null))
-                .getShortCode();
+        UrlEntity entity = UrlEntity.forGeneratedCode(url, UrlHashes.sha256Hex(url), now, null);
+        entity.assignManagementTokenHash(ManagementToken.hash(SEED_TOKEN));
+        return writer.insert(entity).getShortCode();
     }
 
     private long clickCount(String code) throws Exception {
         HttpResponse<String> resp = HttpClient.newHttpClient().send(
-                HttpRequest.newBuilder(URI.create(base() + "/api/v1/urls/" + code + "/stats")).GET().build(),
+                HttpRequest.newBuilder(URI.create(base() + "/api/v1/urls/" + code + "/stats"))
+                        .header("X-Management-Token", SEED_TOKEN).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         return objectMapper.readTree(resp.body()).get("clickCount").asLong();
     }

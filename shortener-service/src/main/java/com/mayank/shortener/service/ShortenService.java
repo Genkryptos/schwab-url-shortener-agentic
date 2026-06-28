@@ -5,6 +5,9 @@ import com.mayank.shortener.config.ShortenerProperties;
 import com.mayank.shortener.domain.AliasAlreadyExistsException;
 import com.mayank.shortener.domain.Aliases;
 import com.mayank.shortener.domain.InvalidUrlException;
+import com.mayank.shortener.domain.ManagementToken;
+import com.mayank.shortener.domain.ManagementTokenInvalidException;
+import com.mayank.shortener.domain.ManagementTokenRequiredException;
 import com.mayank.shortener.domain.ShortCodeGoneException;
 import com.mayank.shortener.domain.ShortCodeNotFoundException;
 import com.mayank.shortener.domain.Url;
@@ -116,15 +119,21 @@ public class ShortenService {
             throw new InvalidUrlException("expiresAt must be in the future");
         }
 
+        // Per-URL management token: plaintext returned once to the creator, only its hash stored.
+        String token = ManagementToken.generate();
+        String tokenHash = ManagementToken.hash(token);
+
         if (hasAlias(command)) {
-            return createWithAlias(command.alias(), normalized, urlHash, now, expiresAt);
+            return createWithAlias(command.alias(), normalized, urlHash, now, expiresAt, token, tokenHash);
         }
         if (expiresAt != null) {
             // Generated code but non-canonical (has expiry) — not deduplicated.
-            UrlEntity saved = writer.insert(UrlEntity.forGeneratedCode(normalized, urlHash, now, expiresAt));
-            return new CreateShortUrlResult(saved.toDomain(), true);
+            UrlEntity entity = UrlEntity.forGeneratedCode(normalized, urlHash, now, expiresAt);
+            entity.assignManagementTokenHash(tokenHash);
+            UrlEntity saved = writer.insert(entity);
+            return new CreateShortUrlResult(saved.toDomain(), true, token);
         }
-        return createCanonical(normalized, urlHash, now);
+        return createCanonical(normalized, urlHash, now, token, tokenHash);
     }
 
     /**
@@ -160,12 +169,26 @@ public class ShortenService {
      * immediate global eviction, consistent with never failing on a cache outage.
      */
     @Transactional
-    public void softDelete(String code) {
-        int updated = repository.deactivateByShortCode(code);
-        if (updated == 0) {
-            throw new ShortCodeNotFoundException(code);
-        }
+    public void softDelete(String code, String managementToken) {
+        UrlEntity entity = repository.findByShortCode(code)
+                .orElseThrow(() -> new ShortCodeNotFoundException(code));
+        requireManagementToken(entity, managementToken);
+        repository.deactivateByShortCode(code);
         redirectCache.evict(code);
+    }
+
+    /**
+     * Authorize a management operation on {@code entity} by the presented capability token.
+     * Missing token → {@link ManagementTokenRequiredException} (401); wrong token, or a legacy row
+     * with no stored hash → {@link ManagementTokenInvalidException} (403). Constant-time compare.
+     */
+    static void requireManagementToken(UrlEntity entity, String token) {
+        if (token == null || token.isBlank()) {
+            throw new ManagementTokenRequiredException();
+        }
+        if (!ManagementToken.matches(token, entity.getManagementTokenHash())) {
+            throw new ManagementTokenInvalidException();
+        }
     }
 
     /** DB lookup with active/expiry checks. */
@@ -196,28 +219,35 @@ public class ShortenService {
     }
 
     private CreateShortUrlResult createWithAlias(String alias, String normalized, String urlHash,
-                                                 Instant now, Instant expiresAt) {
+                                                 Instant now, Instant expiresAt,
+                                                 String token, String tokenHash) {
         Aliases.validate(alias);
         try {
-            UrlEntity saved = writer.insert(UrlEntity.forAlias(normalized, urlHash, alias, now, expiresAt));
-            return new CreateShortUrlResult(saved.toDomain(), true);
+            UrlEntity entity = UrlEntity.forAlias(normalized, urlHash, alias, now, expiresAt);
+            entity.assignManagementTokenHash(tokenHash);
+            UrlEntity saved = writer.insert(entity);
+            return new CreateShortUrlResult(saved.toDomain(), true, token);
         } catch (DataIntegrityViolationException conflict) {
             throw new AliasAlreadyExistsException(alias, conflict);
         }
     }
 
-    private CreateShortUrlResult createCanonical(String normalized, String urlHash, Instant now) {
+    private CreateShortUrlResult createCanonical(String normalized, String urlHash, Instant now,
+                                                 String token, String tokenHash) {
         Optional<UrlEntity> existing = repository.findCanonicalByUrlHash(urlHash);
         if (existing.isPresent()) {
-            return new CreateShortUrlResult(existing.get().toDomain(), false);
+            // Idempotent hit returns the existing row — never a token (only the original creator has it).
+            return new CreateShortUrlResult(existing.get().toDomain(), false, null);
         }
         try {
-            UrlEntity saved = writer.insert(UrlEntity.forGeneratedCode(normalized, urlHash, now, null));
-            return new CreateShortUrlResult(saved.toDomain(), true);
+            UrlEntity entity = UrlEntity.forGeneratedCode(normalized, urlHash, now, null);
+            entity.assignManagementTokenHash(tokenHash);
+            UrlEntity saved = writer.insert(entity);
+            return new CreateShortUrlResult(saved.toDomain(), true, token);
         } catch (DataIntegrityViolationException race) {
             // Lost a concurrent create for the same URL — the winner's row now exists.
             return repository.findCanonicalByUrlHash(urlHash)
-                    .map(entity -> new CreateShortUrlResult(entity.toDomain(), false))
+                    .map(entity -> new CreateShortUrlResult(entity.toDomain(), false, null))
                     .orElseThrow(() -> race);
         }
     }

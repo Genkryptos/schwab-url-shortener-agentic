@@ -113,6 +113,28 @@ balancer `getRemoteAddr()` is the *proxy's* address (everyone shares one bucket)
 there you must key off a trusted `X-Forwarded-For`/`Forwarded` header or, better,
 the authenticated principal. Limiter state is **per-instance**; see Reliability.
 
+### Authorizing delete & stats: per-URL management token
+`DELETE /api/v1/urls/{code}` and `GET …/stats` are **gated by a per-URL capability
+token**, not a user account. **Why:** sequential Base62 codes make enumeration
+trivial, so an unauthenticated soft-delete is an anonymous, irreversible takedown
+(and stats leak click data). **Why not Spring Security:** it isn't on the
+classpath and full auth/identity is overkill for this prototype — a per-resource
+capability is the right-sized fix.
+
+- **Create** mints a 256-bit token (`ManagementToken`, base64url), stores only its
+  **SHA-256 hash** on the row (migration `V4`), and returns the **plaintext once**
+  in the 201 response (`managementToken`) — never logged, never stored, never
+  returned again (idempotent 200s omit it).
+- **Delete/stats** require the token in the `X-Management-Token` header; the
+  presented token is hashed and **constant-time** compared to the stored hash.
+  Missing → `401 UNAUTHORIZED`, wrong → `403 FORBIDDEN`, via the standard contract.
+- **Legacy rows** (created before `V4`) have a null hash and are therefore **not
+  manageable** via these endpoints — acceptable for a fresh demo DB.
+- **Trade-offs / when I'd go further:** the token is bearer (whoever holds it can
+  manage); there's no rotation or re-activation. For production, move to an
+  authenticated principal (owner) or add token rotation + an audit log of
+  management actions.
+
 ---
 
 ## Quickstart (`docker compose up`)
@@ -133,21 +155,24 @@ Service on `:8080`. API docs at <http://localhost:8080/swagger-ui.html>.
 
 ```bash
 # Create (201 new, 200 idempotent). Optional: "alias" (8–16 chars), "expiresAt" (ISO-8601 UTC).
+# The 201 response includes a one-time "managementToken" — SAVE IT; it is required to
+# delete the URL or view its stats, and is never shown again (only its hash is stored).
 curl -i -X POST localhost:8080/api/v1/shorten \
   -H 'Content-Type: application/json' \
   -d '{"url":"https://example.com/some/long/path?ref=newsletter"}'
-# → 201, body: {"shortCode":"3k","shortUrl":"http://localhost:8080/3k", ...}
+# → 201, body: {"shortCode":"3k","shortUrl":"http://localhost:8080/3k","managementToken":"<save-this>", ...}
 
-# Redirect (302 to the original URL; pass a Referer to populate top-referrers)
+# Redirect (302 to the original URL; pass a Referer to populate top-referrers) — no token needed
 curl -i -H 'Referer: https://news.example/article' localhost:8080/3k
 # → 302, Location: https://example.com/some/long/path?ref=newsletter
 
-# Stats
-curl -s localhost:8080/api/v1/urls/3k/stats
+# Stats (requires the management token)
+curl -s -H 'X-Management-Token: <save-this>' localhost:8080/api/v1/urls/3k/stats
 # → {"clickCount":1,"lastAccessedAt":"...","createdAt":"...","topReferrers":[...]}
+# Without/with a wrong token → 401 UNAUTHORIZED / 403 FORBIDDEN
 
-# Soft-delete (204; code then resolves to 410 Gone)
-curl -i -X DELETE localhost:8080/api/v1/urls/3k
+# Soft-delete (requires the management token; 204, code then resolves to 410 Gone)
+curl -i -X DELETE -H 'X-Management-Token: <save-this>' localhost:8080/api/v1/urls/3k
 
 # Error contract example (SSRF-prone target → 400)
 curl -s -X POST localhost:8080/api/v1/shorten \
@@ -170,22 +195,27 @@ BASE=http://localhost:8080
 
 curl -s $BASE/actuator/health | python3 -m json.tool          # status UP (db + redis)
 
-# create → 201, then capture the code
-CODE=$(curl -s -X POST $BASE/api/v1/shorten -H 'Content-Type: application/json' \
-  -d '{"url":"https://example.com/manual-test"}' | python3 -c "import sys,json;print(json.load(sys.stdin)['shortCode'])")
+# create → 201, then capture BOTH the code and the one-time management token
+CREATE=$(curl -s -X POST $BASE/api/v1/shorten -H 'Content-Type: application/json' \
+  -d '{"url":"https://example.com/manual-test"}')
+CODE=$(echo "$CREATE"  | python3 -c "import sys,json;print(json.load(sys.stdin)['shortCode'])")
+TOKEN=$(echo "$CREATE" | python3 -c "import sys,json;print(json.load(sys.stdin)['managementToken'])")
 
 curl -s -o /dev/null -w "idempotent=%{http_code}\n" -X POST $BASE/api/v1/shorten \
-  -H 'Content-Type: application/json' -d '{"url":"https://example.com/manual-test"}'   # 200 (same URL)
-curl -si $BASE/$CODE | grep -iE "^HTTP|^location"                                       # 302 + Location
-curl -s $BASE/api/v1/urls/$CODE/stats | python3 -m json.tool                            # clickCount > 0
+  -H 'Content-Type: application/json' -d '{"url":"https://example.com/manual-test"}'   # 200 (same URL, no token)
+curl -si $BASE/$CODE | grep -iE "^HTTP|^location"                                       # 302 + Location (no token)
+curl -s -H "X-Management-Token: $TOKEN" $BASE/api/v1/urls/$CODE/stats | python3 -m json.tool  # 200
+curl -s -o /dev/null -w "stats_no_token=%{http_code}\n" $BASE/api/v1/urls/$CODE/stats   # 401
 
 # error contract
 curl -s -X POST $BASE/api/v1/shorten -H 'Content-Type: application/json' -d '{"url":"not-a-url"}'                       # 400 INVALID_URL
 curl -s -X POST $BASE/api/v1/shorten -H 'Content-Type: application/json' -d '{"url":"http://169.254.169.254/"}'         # 400 UNSAFE_URL
 curl -s -X POST $BASE/api/v1/shorten -H 'Content-Type: application/json' -d '{"url":"https://x.com","alias":"mylink123"}'  # 201, repeat → 409 ALIAS_ALREADY_EXISTS
 
-# soft-delete then gone
-curl -s -o /dev/null -w "delete=%{http_code}\n" -X DELETE $BASE/api/v1/urls/$CODE       # 204
+# management token gates delete: no token → 401, wrong token → 403, correct → 204
+curl -s -o /dev/null -w "delete_no_token=%{http_code}\n" -X DELETE $BASE/api/v1/urls/$CODE                 # 401
+curl -s -o /dev/null -w "delete_wrong=%{http_code}\n"    -X DELETE -H "X-Management-Token: nope" $BASE/api/v1/urls/$CODE  # 403
+curl -s -o /dev/null -w "delete=%{http_code}\n" -X DELETE -H "X-Management-Token: $TOKEN" $BASE/api/v1/urls/$CODE         # 204
 curl -s -o /dev/null -w "after=%{http_code}\n" $BASE/$CODE                              # 410
 curl -s -o /dev/null -w "unknown=%{http_code}\n" $BASE/zzzzzz                           # 404
 
@@ -201,12 +231,12 @@ Expected results:
 | Check | Expected |
 | ----- | -------- |
 | health | `UP` (db + redis `UP`) |
-| create | `201`; idempotent re-create → `200` |
-| redirect | `302` + `Location:` original URL |
-| stats | `clickCount` reflects redirects, off the hot path |
+| create | `201` with a one-time `managementToken`; idempotent re-create → `200`, token omitted |
+| redirect | `302` + `Location:` original URL (no token) |
+| stats | with token → `200`; missing token → `401`; wrong token → `403` |
 | invalid URL / SSRF | `400` `INVALID_URL` / `400` `UNSAFE_URL` |
 | duplicate alias | `409` `ALIAS_ALREADY_EXISTS` |
-| soft-delete → resolve | `204`, then `410 Gone` |
+| soft-delete | missing token → `401`, wrong → `403`, correct → `204`; code then resolves to `410 Gone` |
 | unknown code | `404` |
 | rate limit | `201`×20 then `429` (with the standard error contract) |
 

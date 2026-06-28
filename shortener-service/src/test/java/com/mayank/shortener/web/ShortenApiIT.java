@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mayank.shortener.domain.ManagementToken;
 import com.mayank.shortener.domain.Url;
 import com.mayank.shortener.repository.UrlEntity;
 import com.mayank.shortener.repository.UrlRepository;
@@ -17,11 +18,14 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
@@ -43,7 +47,10 @@ import org.testcontainers.junit.jupiter.Testcontainers;
         "shortener.rate-limit.enabled=false"})
 @AutoConfigureMockMvc
 @Testcontainers
+@ExtendWith(OutputCaptureExtension.class)
 class ShortenApiIT {
+
+    private static final String MGMT_HEADER = "X-Management-Token";
 
     @Container
     @ServiceConnection
@@ -135,15 +142,81 @@ class ShortenApiIT {
     }
 
     @Test
-    void softDelete_stopsRedirecting_withGone() throws Exception {
-        String code = createAndReadCode("{\"url\":\"https://example.com/delete-me\"}", status().isCreated());
+    void softDelete_withToken_stopsRedirecting_withGone() throws Exception {
+        JsonNode created = createJson("{\"url\":\"https://example.com/delete-me\"}");
+        String code = created.get("shortCode").asText();
+        String token = created.get("managementToken").asText();
         mockMvc.perform(get("/" + code)).andExpect(status().isFound());
 
-        mockMvc.perform(delete("/api/v1/urls/" + code)).andExpect(status().isNoContent());
+        mockMvc.perform(delete("/api/v1/urls/" + code).header(MGMT_HEADER, token))
+                .andExpect(status().isNoContent());
 
         mockMvc.perform(get("/" + code))
                 .andExpect(status().isGone())
                 .andExpect(jsonPath("$.errorCode").value("GONE"));
+    }
+
+    @Test
+    void create_returnsManagementToken_onCreate_omittedOnIdempotentHit() throws Exception {
+        String body = "{\"url\":\"https://example.com/token-once\"}";
+        mockMvc.perform(post("/api/v1/shorten").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.managementToken").isNotEmpty());
+        // Idempotent hit returns the existing row and must NOT leak a token.
+        mockMvc.perform(post("/api/v1/shorten").contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.managementToken").doesNotExist());
+    }
+
+    @Test
+    void delete_withoutToken_returns401_andLinkStaysActive() throws Exception {
+        String code = createJson("{\"url\":\"https://example.com/keep\"}").get("shortCode").asText();
+
+        mockMvc.perform(delete("/api/v1/urls/" + code))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.errorCode").value("UNAUTHORIZED"));
+
+        mockMvc.perform(get("/" + code)).andExpect(status().isFound()); // still active
+    }
+
+    @Test
+    void delete_withWrongToken_returns403_andLinkStaysActive() throws Exception {
+        String code = createJson("{\"url\":\"https://example.com/keep2\"}").get("shortCode").asText();
+
+        mockMvc.perform(delete("/api/v1/urls/" + code).header(MGMT_HEADER, "not-the-real-token"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.errorCode").value("FORBIDDEN"));
+
+        mockMvc.perform(get("/" + code)).andExpect(status().isFound()); // still active
+    }
+
+    @Test
+    void stats_requireManagementToken() throws Exception {
+        JsonNode created = createJson("{\"url\":\"https://example.com/stats-gated\"}");
+        String code = created.get("shortCode").asText();
+        String token = created.get("managementToken").asText();
+
+        mockMvc.perform(get("/api/v1/urls/" + code + "/stats"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/v1/urls/" + code + "/stats").header(MGMT_HEADER, "wrong"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/v1/urls/" + code + "/stats").header(MGMT_HEADER, token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.clickCount").value(0));
+    }
+
+    @Test
+    void managementToken_storedAsHashOnly_andNeverLogged(CapturedOutput output) throws Exception {
+        JsonNode created = createJson("{\"url\":\"https://example.com/secret\"}");
+        String code = created.get("shortCode").asText();
+        String token = created.get("managementToken").asText();
+
+        UrlEntity row = repository.findByShortCode(code).orElseThrow();
+        // only the hash is stored — never the plaintext
+        assertThat(row.getManagementTokenHash()).isNotNull().isNotEqualTo(token)
+                .isEqualTo(ManagementToken.hash(token));
+        // plaintext never reaches the logs
+        assertThat(output.getAll()).doesNotContain(token);
     }
 
     @Test
@@ -204,5 +277,15 @@ class ShortenApiIT {
                 .andExpect(expectedStatus)
                 .andReturn();
         return objectMapper.readTree(result.getResponse().getContentAsString()).get("shortCode").asText();
+    }
+
+    /** Create (expecting 201) and return the full response JSON, including the management token. */
+    private JsonNode createJson(String requestBody) throws Exception {
+        MvcResult result = mockMvc.perform(post("/api/v1/shorten")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(requestBody))
+                .andExpect(status().isCreated())
+                .andReturn();
+        return objectMapper.readTree(result.getResponse().getContentAsString());
     }
 }

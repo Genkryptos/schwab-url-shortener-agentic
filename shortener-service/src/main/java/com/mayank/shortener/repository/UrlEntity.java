@@ -52,6 +52,11 @@ public class UrlEntity {
     @Column(name = "click_count", nullable = false)
     private long clickCount;
 
+    // SHA-256 hex of the per-URL management token; nullable (legacy rows have none).
+    // A persistence/security concern, so it lives here rather than on the domain aggregate.
+    @Column(name = "management_token_hash", length = 64)
+    private String managementTokenHash;
+
     protected UrlEntity() {
         // for JPA
     }
@@ -117,6 +122,15 @@ public class UrlEntity {
     /** Assign the generated short code (Base62 of the id) before persist. */
     public void assignShortCode(String code) {
         this.shortCode = code;
+    }
+
+    /** Assign the SHA-256 hash of the per-URL management token before persist. */
+    public void assignManagementTokenHash(String hash) {
+        this.managementTokenHash = hash;
+    }
+
+    public String getManagementTokenHash() {
+        return managementTokenHash;
     }
 
     public Long getId() {

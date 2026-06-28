@@ -30,9 +30,11 @@ public class StatsService {
     }
 
     @Transactional(readOnly = true)
-    public StatsResponse stats(String code) {
+    public StatsResponse stats(String code, String managementToken) {
         UrlEntity url = urlRepository.findByShortCode(code)
                 .orElseThrow(() -> new ShortCodeNotFoundException(code));
+        // Stats are gated by the same per-URL capability token as delete.
+        ShortenService.requireManagementToken(url, managementToken);
 
         Instant lastAccessedAt = clickEventRepository.findLastAccessedAt(code).orElse(null);
 

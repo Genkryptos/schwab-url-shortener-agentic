@@ -3,6 +3,8 @@ package com.mayank.shortener.web;
 import com.mayank.shortener.domain.AliasAlreadyExistsException;
 import com.mayank.shortener.domain.InvalidAliasException;
 import com.mayank.shortener.domain.InvalidUrlException;
+import com.mayank.shortener.domain.ManagementTokenInvalidException;
+import com.mayank.shortener.domain.ManagementTokenRequiredException;
 import com.mayank.shortener.domain.ShortCodeGoneException;
 import com.mayank.shortener.domain.ShortCodeNotFoundException;
 import com.mayank.shortener.domain.UnsafeUrlException;
@@ -66,6 +68,18 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ShortCodeGoneException.class)
     public ResponseEntity<ErrorResponse> handleGone(ShortCodeGoneException ex, HttpServletRequest request) {
         return build(HttpStatus.GONE, "GONE", ex.getMessage(), request);
+    }
+
+    @ExceptionHandler(ManagementTokenRequiredException.class)
+    public ResponseEntity<ErrorResponse> handleTokenRequired(ManagementTokenRequiredException ex,
+                                                             HttpServletRequest request) {
+        return build(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED", ex.getMessage(), request);
+    }
+
+    @ExceptionHandler(ManagementTokenInvalidException.class)
+    public ResponseEntity<ErrorResponse> handleTokenInvalid(ManagementTokenInvalidException ex,
+                                                            HttpServletRequest request) {
+        return build(HttpStatus.FORBIDDEN, "FORBIDDEN", ex.getMessage(), request);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

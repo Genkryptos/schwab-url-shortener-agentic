@@ -8,6 +8,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.mayank.shortener.domain.ManagementToken;
 import com.mayank.shortener.domain.UrlHashes;
 import com.mayank.shortener.repository.UrlEntity;
 import com.mayank.shortener.repository.UrlWriter;
@@ -59,12 +60,14 @@ class StatsAnalyticsIT {
 
         // Deterministic drain: poll the stats endpoint until the async writes land.
         await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
-                mockMvc.perform(get("/api/v1/urls/" + code + "/stats"))
+                mockMvc.perform(get("/api/v1/urls/" + code + "/stats")
+                                .header("X-Management-Token", SEED_TOKEN))
                         .andExpect(status().isOk())
                         .andExpect(jsonPath("$.clickCount").value(3)));
 
         JsonNode stats = objectMapper.readTree(
-                mockMvc.perform(get("/api/v1/urls/" + code + "/stats"))
+                mockMvc.perform(get("/api/v1/urls/" + code + "/stats")
+                                .header("X-Management-Token", SEED_TOKEN))
                         .andReturn().getResponse().getContentAsString());
 
         assertThat(stats.get("clickCount").asLong()).isEqualTo(3);
@@ -82,9 +85,12 @@ class StatsAnalyticsIT {
                 .andExpect(jsonPath("$.errorCode").value("NOT_FOUND"));
     }
 
+    private static final String SEED_TOKEN = "seed-mgmt-token";
+
     private String insert(String url) {
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
-        return writer.insert(UrlEntity.forGeneratedCode(url, UrlHashes.sha256Hex(url), now, null))
-                .getShortCode();
+        UrlEntity entity = UrlEntity.forGeneratedCode(url, UrlHashes.sha256Hex(url), now, null);
+        entity.assignManagementTokenHash(ManagementToken.hash(SEED_TOKEN));
+        return writer.insert(entity).getShortCode();
     }
 }
