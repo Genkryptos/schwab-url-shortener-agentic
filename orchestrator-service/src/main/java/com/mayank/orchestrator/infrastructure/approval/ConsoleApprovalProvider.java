@@ -5,19 +5,18 @@ import com.mayank.orchestrator.engine.governance.ApprovalProvider;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Scanner;
-import org.springframework.stereotype.Component;
 
 /**
- * CLI implementation of {@link ApprovalProvider}.
+ * Interactive (human) implementation of {@link ApprovalProvider}, selected by {@link ApprovalConfig}
+ * when a TTY is present.
  *
  * <p>Prints a prompt to stdout and blocks until the operator types {@code y} / {@code yes}
  * (case-insensitive) or anything else (interpreted as rejection). The OS username is recorded as
  * the approver so the {@link com.mayank.orchestrator.engine.domain.DecisionEvent} audit trail
  * identifies who made the decision.
  *
- * <p>Swap this bean for a Slack/PagerDuty/webhook implementation without touching the engine core.
+ * <p>Swap this for a Slack/PagerDuty/webhook implementation without touching the engine core.
  */
-@Component
 public class ConsoleApprovalProvider implements ApprovalProvider {
 
     private final Scanner scanner = new Scanner(System.in, StandardCharsets.UTF_8);

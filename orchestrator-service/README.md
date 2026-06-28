@@ -241,6 +241,27 @@ docker compose --profile orchestrator run --rm orchestrator greenfield
 It is a profiled service, so plain `docker compose up` never starts it; `run` keeps the approval
 prompt interactive and bind-mounts outputs to `docs/scenarios/`.
 
+### Approval modes (interactive vs non-interactive)
+
+`release-readiness` requires approval. How it's satisfied depends on the runtime:
+
+| Runtime | Behaviour |
+| ------- | --------- |
+| TTY present (`docker compose run`, a terminal) | **Human gate** — prompts `[y/N]` on stdin (default). |
+| Non-interactive + `APPROVAL_MODE=auto` | **Auto-approves**, audited as `non-interactive-auto-approver` (a machine, never a human). |
+| Non-interactive + no `APPROVAL_MODE` | **Fails loudly** with guidance — it does *not* silently safe-stop as if a human rejected. |
+
+So for CI / non-interactive runs, set `APPROVAL_MODE=auto` (in `orchestrator-service/.env` or
+`-e APPROVAL_MODE=auto`):
+
+```bash
+APPROVAL_MODE=auto docker compose --profile orchestrator run --rm -T orchestrator greenfield
+```
+
+The audit trail distinguishes the two: a human approval logs `approver=<os-user>`; the auto-approver
+logs `approver=non-interactive-auto-approver`. The provider is chosen at startup
+(`ApprovalConfig`) — the engine and stages are unaware.
+
 ## Testing
 
 Unit tests use fake stages, fake `LlmClient`, injected `Sleeper`/`ApprovalProvider` — deterministic,

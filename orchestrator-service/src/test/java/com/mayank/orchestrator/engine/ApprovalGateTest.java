@@ -16,6 +16,8 @@ import com.mayank.orchestrator.engine.governance.ApprovalProvider;
 import com.mayank.orchestrator.engine.governance.Sleeper;
 import com.mayank.orchestrator.engine.graph.DependencyGraph;
 import com.mayank.orchestrator.engine.store.InMemoryStateStore;
+import com.mayank.orchestrator.infrastructure.approval.AutoApprovalProvider;
+import com.mayank.orchestrator.infrastructure.approval.FailFastApprovalProvider;
 import java.time.Instant;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -170,5 +172,41 @@ class ApprovalGateTest {
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("Approval gate is not supported inside a parallel wave")
                 .hasMessageContaining("gated");
+    }
+
+    // ── non-interactive approval (FIX 3) ──────────────────────────────────────
+
+    /**
+     * Non-interactive auto-approval proceeds, and the audit records a machine approver — never a
+     * human username — so the governance story stays honest.
+     */
+    @Test
+    void autoApprover_proceeds_andAuditRecordsMachineApprover() {
+        var executed = new AtomicBoolean(false);
+        WorkflowResult result = engineWith(new AutoApprovalProvider())
+                .run(new DependencyGraph(List.of(gatedStage("release", executed))),
+                        WorkflowContext.start("wf-auto"));
+
+        assertThat(result.succeeded()).isTrue();
+        assertThat(executed.get()).isTrue();
+        DecisionEvent granted = result.log().forStage("release").stream()
+                .filter(e -> e.type() == EventType.APPROVAL_GRANTED)
+                .findFirst().orElseThrow();
+        // Machine identity, exactly — never mislabeled as a human approval.
+        assertThat(granted.detail()).isEqualTo("approver=" + AutoApprovalProvider.APPROVER);
+    }
+
+    /**
+     * Non-interactive WITHOUT auto-approval fails loudly (an exception with guidance) — distinct
+     * from a human rejection, which would safe-stop with a {@code SAFE_STOPPED} result.
+     */
+    @Test
+    void nonInteractiveWithoutAuto_failsLoudly_notSilentSafeStop() {
+        WorkflowEngine engine = engineWith(new FailFastApprovalProvider());
+        DependencyGraph graph = new DependencyGraph(List.of(gatedStage("release", new AtomicBoolean())));
+
+        assertThatThrownBy(() -> engine.run(graph, WorkflowContext.start("wf-noauth")))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("APPROVAL_MODE=auto");
     }
 }
